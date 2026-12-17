@@ -1,0 +1,245 @@
+import AppKit
+@testable import DevBoxCore
+
+// Renders the real AppKit window, pages and sheet with in-memory collaborators,
+// then captures each window as PNG for the README. Nothing here reads the
+// user's databases, sites or services: every source of state is faked below.
+
+extension Bundle {
+    static var module: Bundle {
+        guard let path = ProcessInfo.processInfo.environment["DEVBOX_SCREENSHOT_BUNDLE"],
+              let bundle = Bundle(path: path) else {
+            fatalError("Missing screenshot resource bundle")
+        }
+        return bundle
+    }
+}
+
+// MARK: - In-memory collaborators
+
+extension Notification.Name {
+    static let devboxStateDidChange = Notification.Name("devboxStateDidChange")
+    static let devboxWebStateDidChange = Notification.Name("devboxWebStateDidChange")
+}
+
+enum PendingOp: String {
+    case starting, stopping, restarting, deleting
+
+    var label: String {
+        switch self {
+        case .starting: return "Starting"
+        case .stopping: return "Stopping"
+        case .restarting: return "Restarting"
+        case .deleting: return "Deleting"
+        }
+    }
+}
+
+final class DevBoxApp {
+    static let shared = DevBoxApp()
+    var inventory: [ManagedDB] = []
+    var pendingOps: [String: PendingOp] = [:]
+    var scanning = false
+    func reload(forceFresh: Bool = false, quiet: Bool = false) {}
+    func startPolling() {}
+    func perform(_ operation: PendingOp, for db: ManagedDB) {}
+    func togglePopover(openWindow: Bool = false) {}
+    func openPreferences() {}
+}
+
+final class WebStateMonitor {
+    struct Snapshot: Equatable {
+        let settings: WebSettings
+        let status: WebServerStatus
+        let sites: [Site]
+        let php: [PHPVersion]
+        let nginxVersion: String
+    }
+
+    static let shared = WebStateMonitor()
+    var current: Snapshot?
+    func refresh(force: Bool = false) {}
+}
+
+final class StartupSettingsController: NSViewController {
+    override func loadView() { view = NSView(frame: NSRect(x: 0, y: 0, width: 700, height: 500)) }
+    func refresh() {}
+}
+
+// MARK: - Helpers
+
+func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
+    guard condition() else { fputs("FAIL: \(message)\n", stderr); exit(1) }
+    print("PASS: \(message)")
+}
+
+func property<T>(_ name: String, of object: Any) -> T {
+    guard let value = Mirror(reflecting: object).children.first(where: { $0.label == name })?.value as? T else {
+        fatalError("Missing UI property \(name)")
+    }
+    return value
+}
+
+func descendants<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
+    var result: [T] = []
+    if let match = view as? T { result.append(match) }
+    for child in view.subviews { result += descendants(type, in: child) }
+    return result
+}
+
+func labels(in view: NSView) -> [String] {
+    descendants(NSTextField.self, in: view).filter { !$0.isEditable }.map(\.stringValue)
+}
+
+func pump(_ seconds: TimeInterval) {
+    RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+}
+
+let output = URL(fileURLWithPath: ProcessInfo.processInfo.environment["DEVBOX_SCREENSHOT_DIR"]
+    ?? "docs/screenshots", isDirectory: true)
+try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+
+/// Share of sampled pixels taken by the single most common colour: a blank
+/// window renders as one flat fill, so this catches empty captures.
+func dominantShare(_ rep: NSBitmapImageRep) -> (colors: Int, share: Double) {
+    var counts: [String: Int] = [:]
+    var total = 0
+    let step = 7
+    var y = 0
+    while y < rep.pixelsHigh {
+        var x = 0
+        while x < rep.pixelsWide {
+            if let color = rep.colorAt(x: x, y: y) {
+                let key = String(format: "%.2f-%.2f-%.2f",
+                                 color.redComponent, color.greenComponent, color.blueComponent)
+                counts[key, default: 0] += 1
+                total += 1
+            }
+            x += step
+        }
+        y += step
+    }
+    let top = Double(counts.values.max() ?? 0)
+    return (counts.count, top / Double(max(total, 1)))
+}
+
+@discardableResult
+func capture(_ window: NSWindow, _ name: String, minimumColors: Int = 24) throws -> URL {
+    window.displayIfNeeded()
+    pump(0.45)
+    guard let image = CGWindowListCreateImage(
+        .null, .optionIncludingWindow, CGWindowID(window.windowNumber), [.bestResolution, .boundsIgnoreFraming]
+    ) else {
+        fatalError("Could not capture window for \(name)")
+    }
+    let rep = NSBitmapImageRep(cgImage: image)
+    let stats = dominantShare(rep)
+    expect(rep.pixelsWide > 400 && rep.pixelsHigh > 300,
+           "\(name) captured at \(rep.pixelsWide)x\(rep.pixelsHigh)")
+    expect(stats.colors > minimumColors && stats.share < 0.92,
+           "\(name) renders content (colors: \(stats.colors), dominant: \(String(format: "%.2f", stats.share)))")
+    guard let data = rep.representation(using: .png, properties: [:]) else {
+        fatalError("PNG encoding failed for \(name)")
+    }
+    let url = output.appendingPathComponent("\(name).png")
+    try data.write(to: url)
+    return url
+}
+
+// MARK: - Fixtures
+
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+
+let bin = URL(fileURLWithPath: ProcessInfo.processInfo.environment["DEVBOX_SCREENSHOT_BIN"]!)
+try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+for binary in ["mysqld", "mariadbd", "postgres", "redis-server"] {
+    FileManager.default.createFile(atPath: bin.appendingPathComponent(binary).path, contents: Data())
+}
+
+func database(_ id: String, _ kind: EngineKind, _ version: String, _ port: Int,
+              _ source: ExternalSource = .devbox, running: Bool) -> ManagedDB {
+    ManagedDB(id: id, name: id, kind: kind, version: version, port: port, source: source,
+              binDir: bin, dataDir: bin, serviceName: nil, running: running)
+}
+
+let inventory = [
+    database("postgres-17", .postgresql, "17.2", 5432, running: true),
+    database("mysql-8.4", .mysql, "8.4.1", 3306, running: true),
+    database("redis-cache", .redis, "7.4.0", 6379, running: true),
+    database("mariadb-11", .mariadb, "11.4.2", 3307, running: false),
+    database("mysql-legacy", .mysql, "8.0.39", 3308, .dbngin, running: false),
+    database("postgres-analytics", .postgresql, "16.4", 5433, .brew, running: true),
+]
+DevBoxApp.shared.inventory = inventory
+
+let php = [
+    PHPVersion(version: "8.4", cliPath: "/opt/devbox/php84/bin/php", fpmPath: "/opt/devbox/php84/sbin/php-fpm",
+               iniPath: nil, source: .devbox),
+    PHPVersion(version: "8.3", cliPath: "/opt/homebrew/opt/php@8.3/bin/php",
+               fpmPath: "/opt/homebrew/opt/php@8.3/sbin/php-fpm", iniPath: nil, source: .brew),
+    PHPVersion(version: "8.2", cliPath: "/opt/devbox/php82/bin/php", fpmPath: "/opt/devbox/php82/sbin/php-fpm",
+               iniPath: nil, source: .herd),
+]
+
+func site(_ name: String, _ framework: SiteFramework, _ php: String, secured: Bool) -> Site {
+    Site(name: name, path: "/Users/you/Dev/Sites/\(name)", docroot: "/Users/you/Dev/Sites/\(name)/public",
+         framework: framework, phpVersion: php, secured: secured, tld: "test")
+}
+
+let sites = [
+    site("acme-api", .laravel, "8.4", secured: true),
+    site("acme-admin", .next, "8.4", secured: true),
+    site("blog", .wordpress, "8.3", secured: true),
+    site("docs", .statamic, "8.4", secured: true),
+    site("marketing", .vite, "8.4", secured: false),
+    site("billing", .symfony, "8.3", secured: false),
+    site("legacy-portal", .plain, "8.2", secured: false),
+    site("status", .staticSite, "8.4", secured: false),
+]
+
+let settings = WebSettings(tld: "test", httpPort: 80, httpsPort: 443,
+                           paths: ["/Users/you/Dev/Sites"], defaultPHP: "8.4",
+                           phpPins: ["blog": "8.3", "legacy-portal": "8.2"],
+                           secured: ["acme-api", "acme-admin", "blog", "docs"])
+let status = WebServerStatus(nginxRunning: true, dnsmasqRunning: true,
+                             phpRunning: ["8.4": true, "8.3": true, "8.2": false],
+                             daemonInstalled: true, tld: "test", httpPort: 80, httpsPort: 443,
+                             siteCount: sites.count, resolverInstalled: true,
+                             caSource: "DevBox Local CA", daemonProtocolVersion: 2)
+WebStateMonitor.shared.current = .init(settings: settings, status: status, sites: sites,
+                                       php: php, nginxVersion: "1.27.4")
+
+// MARK: - Main window
+
+app.appearance = NSAppearance(named: .darkAqua)
+let controller = MainWindowController.shared
+controller.showWindow(nil)
+guard let window = controller.window else { fatalError("Main window did not open") }
+window.setFrame(NSRect(x: 90, y: 120, width: 1120, height: 720), display: true)
+window.appearance = NSAppearance(named: .darkAqua)
+
+// The sidebar starts collapsed on a fresh install; a README shot wants it open.
+let split: MainSplitController = property("splitController", of: controller)
+split.splitViewItems[0].isCollapsed = false
+window.contentView?.layoutSubtreeIfNeeded()
+
+let container: ContentContainerController = property("container", of: controller)
+
+controller.showDatabasesPage(nil)
+container.databases.updateInventory(inventory)
+window.contentView?.layoutSubtreeIfNeeded()
+expect(labels(in: container.databases.view).contains("postgres-17"),
+       "database list renders the fixture inventory")
+let databasesShot = try capture(window, "databases-dark")
+
+controller.showSitesPage(nil)
+window.contentView?.layoutSubtreeIfNeeded()
+expect(labels(in: container.sites.view).contains("acme-api"), "sites list renders the fixture sites")
+let sitesShot = try capture(window, "sites-dark")
+
+print("Screenshots written to \(output.path)")
+for url in [databasesShot, sitesShot] {
+    let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? Int ?? 0
+    print("  \(url.lastPathComponent)  \(size / 1024) KB")
+}
