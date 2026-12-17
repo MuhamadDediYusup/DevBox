@@ -1,0 +1,41 @@
+import Foundation
+
+/// Uses the package manager's live formula list, so versions aren't frozen in the UI.
+public enum RuntimeInstaller {
+    public static func availablePackages() -> (packages: [String], result: OperationResult) {
+        let brew = "\(BrewReader.prefix)/bin/brew"
+        guard FileManager.default.isExecutableFile(atPath: brew) else {
+            return ([], .failure("Homebrew is required to install additional runtimes"))
+        }
+        let response = Command.run(brew, ["search", "--formula", "/^(php|mysql|mariadb|postgresql|redis|nginx)(@[0-9.]+)?$/"], timeout: 90)
+        guard response.ok else { return ([], .failure(response.trimmed)) }
+        let packages = Set(response.output.split(whereSeparator: \.isWhitespace)
+            .map(String.init).filter(isAllowedPackage)).sorted {
+                $0.compare($1, options: .numeric) == .orderedAscending
+            }
+        return (packages, .success("Available runtime versions refreshed"))
+    }
+
+    public static func isAllowedPackage(_ name: String) -> Bool {
+        name.range(of: #"^(php|mysql|mariadb|postgresql|redis|nginx)(@[0-9]+(\.[0-9]+)*)?$"#,
+                   options: .regularExpression) != nil
+    }
+
+    public static func install(_ package: String, update: Bool = false) -> OperationResult {
+        guard isAllowedPackage(package) else { return .failure("Unsupported runtime package") }
+        if package.hasPrefix("php@") {
+            let version = String(package.dropFirst(4))
+            return update ? PHPInstaller.update(version) : PHPInstaller.install(version)
+        }
+        let brew = "\(BrewReader.prefix)/bin/brew"
+        guard FileManager.default.isExecutableFile(atPath: brew) else { return .failure("Homebrew is required") }
+        let action = update ? "upgrade" : "install"
+        let response = Command.run(brew, [action, package], timeout: 1800)
+        guard response.ok else { return .failure("brew \(action) failed: \(response.trimmed)") }
+        if package == "php" {
+            let version = PHPManager.brewPHPVersion(opt: "\(BrewReader.prefix)/opt/php", formula: "php")
+            return PHPInstaller.install(version)
+        }
+        return .success("\(package) \(update ? "updated" : "installed"). Select it when creating an instance or choosing a runtime.")
+    }
+}
