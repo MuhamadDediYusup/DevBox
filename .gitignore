@@ -1,0 +1,27 @@
+# Build products and release bundles
+.build/
+build/
+dist/
+DerivedData/
+*.dmg
+*.app/
+
+# macOS noise
+.DS_Store
+
+# Agent, editor and tool state
+.serena/
+.perch/
+.agents/
+.claude/
+.cursor/
+.codex/
+AGENTS.md
+CLAUDE.md
+
+# Local redesign backups
+redesign-backup-*/
+
+# Internal audit notes: kept on disk, deliberately not published
+docs/AUDIT-HERD-PARITY.md
+docs/audit-benchmark-*.json
