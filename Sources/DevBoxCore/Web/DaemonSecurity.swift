@@ -303,7 +303,8 @@ public struct NginxStagingContext {
     public var runAsUser: String
     /// Specific user files that may be included (mapped into the root copy).
     public var extraIncludes: [String: String]
-    /// Read-only system dirs an include may point at verbatim.
+    /// User-writable dirs outside the config tree that an include may name.
+    /// Their files are copied and validated like the rest, never loaded in place.
     public var allowedIncludeDirs: [String]
     public var http2Directive: Bool
 
@@ -404,9 +405,18 @@ public enum NginxConfigSanitizer {
         return ok ? name : "nginx-error.log"
     }
 
+    static let externalDirName = "external"
+
     /// Validates and rewrites one config file for the root-owned copy.
     public static func sanitize(_ text: String, isMain: Bool,
                                 context: NginxStagingContext) -> Result<String, DevBoxError> {
+        var externalIncludes: [String] = []
+        return sanitize(text, isMain: isMain, context: context, externalIncludes: &externalIncludes)
+    }
+
+    /// Appends every include pattern that `stage` must still copy to `externalIncludes`.
+    static func sanitize(_ text: String, isMain: Bool, context: NginxStagingContext,
+                         externalIncludes: inout [String]) -> Result<String, DevBoxError> {
         let items: [Item]
         switch tokenize(text) {
         case .success(let parsed): items = parsed
@@ -437,7 +447,8 @@ public enum NginxConfigSanitizer {
 
                 if name == "load_module" || name.hasPrefix("perl") || name.contains("lua")
                     || name.hasPrefix("js_") || name == "env" || name == "working_directory"
-                    || name == "lock_file" || name == "daemon" || name == "master_process" {
+                    || name == "lock_file" || name == "daemon" || name == "master_process"
+                    || name == "ssl_engine" || name.hasSuffix("_key_log") {
                     return fail("directive `\(name)` is not allowed")
                 }
                 if name == "user" {
@@ -446,16 +457,25 @@ public enum NginxConfigSanitizer {
                 }
                 if name == "pid" { continue }
 
+                // `engine:<name>:<id>` makes OpenSSL load a shared library as root.
+                if name.hasSuffix("certificate_key"),
+                   tokens.dropFirst().contains(where: { value($0).lowercased().hasPrefix("engine:") }) {
+                    return fail("engine keys are not allowed in `\(name)`")
+                }
+
                 if name == "include" {
                     guard tokens.count == 2 else { return fail("include takes one path") }
-                    let path = value(tokens[1])
+                    let raw = value(tokens[1])
+                    let path = raw.hasPrefix("/") ? raw : context.userConfigDir + "/" + raw
                     if let mapped = context.extraIncludes[path] {
                         tokens[1] = quoted(mapped)
                     } else if isInside(path, context.userConfigDir) {
                         tokens[1] = quoted(context.rootConfigDir + path.dropFirst(context.userConfigDir.count))
-                    } else if isInside(path, context.rootConfigDir)
-                                || context.allowedIncludeDirs.contains(where: { isInside(path, $0) }) {
+                    } else if isInside(path, context.rootConfigDir) {
                         tokens[1] = quoted(path)
+                    } else if context.allowedIncludeDirs.contains(where: { isInside(path, $0) }) {
+                        externalIncludes.append(path)
+                        tokens[1] = quoted(context.rootConfigDir + "/" + externalDirName + path)
                     } else {
                         return fail("include outside the DevBox config tree: \(path)")
                     }
@@ -471,6 +491,13 @@ public enum NginxConfigSanitizer {
                 if name.hasSuffix("_temp_path"), tokens.count >= 2 {
                     let base = String(name.dropLast("_path".count))
                     tokens[1] = quoted(context.rootRunDir + "/" + base)
+                }
+
+                // The master creates cache dirs and chowns them to the worker
+                // user, so a free path would hand over any directory.
+                if name.hasSuffix("_cache_path"), tokens.count >= 2 {
+                    let id = SHA256Lite.hex(Data(value(tokens[1]).utf8)).prefix(12)
+                    tokens[1] = quoted(context.rootRunDir + "/" + name.dropLast("_path".count) + "-" + id)
                 }
 
                 if !context.http2Directive {
@@ -492,9 +519,10 @@ public enum NginxConfigSanitizer {
         return .success(out)
     }
 
-    /// Reads a regular file without following a symlink at the final component.
-    static func safeRead(_ path: String) -> Result<String, DevBoxError> {
-        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+    /// Reads a regular file without following a symlink at the final component,
+    /// or at any component when `noSymlinks` is set.
+    static func safeRead(_ path: String, noSymlinks: Bool = false) -> Result<String, DevBoxError> {
+        let fd = open(path, O_RDONLY | (noSymlinks ? O_NOFOLLOW_ANY : O_NOFOLLOW) | O_NONBLOCK)
         guard fd >= 0 else {
             return .failure(DevBoxError("couldn't open \(path): \(String(cString: strerror(errno)))"))
         }
@@ -519,6 +547,17 @@ public enum NginxConfigSanitizer {
         return .success(text)
     }
 
+    /// Matches of an include pattern; a path without wildcards is returned as is
+    /// so a missing file is still reported.
+    static func expand(_ pattern: String) -> [String] {
+        var matches = glob_t()
+        defer { globfree(&matches) }
+        guard glob(pattern, GLOB_NOMAGIC, nil, &matches) == 0 else { return [] }
+        return (0..<Int(matches.gl_pathc)).compactMap { index in
+            matches.gl_pathv[index].map { String(cString: $0) }
+        }
+    }
+
     static func kind(_ path: String) -> mode_t? {
         var st = stat()
         guard lstat(path, &st) == 0 else { return nil }
@@ -541,11 +580,14 @@ public enum NginxConfigSanitizer {
         var succeeded = false
         defer { if !succeeded { try? fm.removeItem(atPath: staging) } }
 
-        func copy(_ src: String, to rel: String, isMain: Bool) -> String? {
-            switch safeRead(src) {
+        var externalIncludes: [String] = []
+
+        func copy(_ src: String, to rel: String, isMain: Bool, noSymlinks: Bool = false) -> String? {
+            switch safeRead(src, noSymlinks: noSymlinks) {
             case .failure(let error): return error.message
             case .success(let text):
-                switch sanitize(text, isMain: isMain, context: context) {
+                switch sanitize(text, isMain: isMain, context: context,
+                                externalIncludes: &externalIncludes) {
                 case .failure(let error): return "\(src): \(error.message)"
                 case .success(let clean):
                     let target = staging + "/" + rel
@@ -583,6 +625,31 @@ public enum NginxConfigSanitizer {
             return nil
         }
 
+        /// Copied files may include more external files, so the list can grow.
+        func copyExternal() -> String? {
+            var copied = Set<String>()
+            var next = 0
+            while next < externalIncludes.count {
+                let pattern = externalIncludes[next]
+                next += 1
+                for path in expand(pattern) where !copied.contains(path) {
+                    guard context.allowedIncludeDirs.contains(where: { isInside(path, $0) }) else {
+                        return "include outside the DevBox config tree: \(path)"
+                    }
+                    guard copied.count < 256 else { return "too many external includes" }
+                    copied.insert(path)
+                    let rel = externalDirName + path
+                    do {
+                        try fm.createDirectory(atPath: ((staging + "/" + rel) as NSString).deletingLastPathComponent,
+                                               withIntermediateDirectories: true,
+                                               attributes: [.posixPermissions: 0o755])
+                    } catch { return "couldn't create staging dir: \(error.localizedDescription)" }
+                    if let error = copy(path, to: rel, isMain: false, noSymlinks: true) { return error }
+                }
+            }
+            return nil
+        }
+
         let main = source + "/nginx.conf"
         guard kind(main) == mode_t(S_IFREG) else { return "no regular nginx.conf at \(main)" }
         if let error = copy(main, to: "nginx.conf", isMain: true) { return error }
@@ -602,6 +669,8 @@ public enum NginxConfigSanitizer {
             guard !rel.contains("/"), kind(staging + "/" + rel) == nil else { continue }
             if let error = copy(src, to: rel, isMain: false) { return error }
         }
+
+        if let error = copyExternal() { return error }
 
         try? fm.removeItem(atPath: dest)
         guard rename(staging, dest) == 0 else {

@@ -1461,6 +1461,43 @@ expect(sanitized("load_module /tmp/evil.so;", main: true) == nil, "load_module r
 expect(sanitized("server { content_by_lua_block { os.execute('x') } }") == nil, "lua rejected")
 expect(sanitized("perl_modules /tmp;", main: true) == nil, "perl rejected")
 expect(sanitized("user root;") == nil, "user outside main rejected")
+expect(sanitized("ssl_engine /tmp/evil;", main: true) == nil, "ssl_engine rejected")
+expect(sanitized("server { ssl_certificate_key engine:/tmp/evil:x; }") == nil, "engine key rejected")
+expect(sanitized("proxy_ssl_key_log /etc/x;") == nil, "key log rejected")
+let cacheOut = sanitized("proxy_cache_path /etc keys_zone=a:1m;") ?? ""
+expect(cacheOut.contains("/r/run/proxy_cache-") && !cacheOut.contains("/etc"), "cache path confined to the run dir")
+expect(sanitized("include fastcgi_params;")?.contains("/r/root-config/fastcgi_params") == true,
+       "relative include resolves inside the root copy")
+expect(sanitized("include ../../etc/x;") == nil, "relative include traversal rejected")
+do {
+    let fm = FileManager.default
+    let base = URL(fileURLWithPath: realpath(testRoot.path, nil).map { p in defer { free(p) }; return String(cString: p) }!)
+        .appendingPathComponent("staging", isDirectory: true)
+    let user = base.appendingPathComponent("user").path, brew = base.appendingPathComponent("brew").path
+    try! fm.createDirectory(atPath: user, withIntermediateDirectories: true)
+    try! fm.createDirectory(atPath: brew + "/servers", withIntermediateDirectories: true)
+    func write(_ text: String, _ path: String) { try! text.write(toFile: path, atomically: true, encoding: .utf8) }
+    let ctx = NginxStagingContext(userConfigDir: user, rootConfigDir: base.path + "/root", rootLogDir: "/r/log",
+                                  rootRunDir: "/r/run", runAsUser: "alice", allowedIncludeDirs: [brew])
+    write("http { include \(brew)/mime.types; include \(brew)/servers/*; }", user + "/nginx.conf")
+    write("types { text/html html; }", brew + "/mime.types")
+    write("include \(brew)/nested.conf;", brew + "/servers/a.conf")
+    write("gzip on;", brew + "/nested.conf")
+    expectEqual(NginxConfigSanitizer.stage(context: ctx), nil, "external includes are staged")
+    let staged = base.path + "/root/external" + brew
+    let main = (try? String(contentsOfFile: base.path + "/root/nginx.conf", encoding: .utf8)) ?? ""
+    expect(main.contains("\"\(staged)/mime.types\"") && main.contains("\"\(staged)/servers/*\""),
+           "external includes point at the root-owned copy")
+    expect(fm.fileExists(atPath: staged + "/nested.conf"), "nested external include is copied")
+    write("load_module /tmp/evil.so;", brew + "/nested.conf")
+    expect(NginxConfigSanitizer.stage(context: ctx)?.contains("load_module") == true,
+           "load_module in a nested external include is rejected")
+    expect(fm.fileExists(atPath: staged + "/nested.conf"), "a rejected tree keeps the previous copy")
+    try! fm.removeItem(atPath: brew + "/nested.conf")
+    expect(NginxConfigSanitizer.stage(context: ctx) != nil, "missing external include is reported")
+    try! fm.createSymbolicLink(atPath: brew + "/nested.conf", withDestinationPath: "/etc/hosts")
+    expect(NginxConfigSanitizer.stage(context: ctx) != nil, "symlinked external include is rejected")
+}
 expect(sanitized("include /etc/sudoers;") == nil, "include outside tree rejected")
 expect(sanitized("include /u/config/../../etc/x;") == nil, "include traversal rejected")
 let mainOut = sanitized("user root wheel;\nworker_processes 1;\nevents { worker_connections 64; }\nhttp { include /u/config/nginx/*.conf; error_log /u/config/Log/x.log; }", main: true)
