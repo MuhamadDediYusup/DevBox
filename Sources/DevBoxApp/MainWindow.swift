@@ -4,13 +4,14 @@ import DevBoxCore
 // MARK: - Main Window
 
 enum MainWindowDestination: Int, CaseIterable {
-    case databases, sites, services, settings
+    case databases, sites, services, runtimes, settings
 
     var title: String {
         switch self {
         case .databases: return "Databases"
         case .sites: return "Sites"
         case .services: return "Services"
+        case .runtimes: return "Runtimes"
         case .settings: return "Settings"
         }
     }
@@ -58,6 +59,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private var splitController: MainSplitController!
     private var addSheet: AddInstanceSheet?
     private weak var searchButton: NSButton?
+    private var runButtons: [NSButton] = []
     private lazy var tabs = PageTabBar(titles: MainWindowDestination.allCases.map(\.title),
                                        style: .dashboard, target: self, action: #selector(tabClicked(_:)))
 
@@ -97,7 +99,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         split.view.translatesAutoresizingMaskIntoConstraints = true
 
         _ = sidebar.view
-        let toolbar = NSToolbar(identifier: "DevBox.main.v4")
+        let toolbar = NSToolbar(identifier: "DevBox.main.v5")
         toolbar.centeredItemIdentifier = .pages
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
@@ -168,6 +170,35 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             + [.space, .refreshList, .startAll, .stopAll, .search, .addInstance]
     }
 
+    private func brandView() -> NSView {
+        let logo = NSImageView()
+        if let image = DS.logoImage("logo") {
+            // Toolbars dim template images, so draw the ink colour directly.
+            logo.image = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { rect in
+                image.draw(in: rect)
+                DS.ink.setFill()
+                rect.fill(using: .sourceIn)
+                return true
+            }
+        } else {
+            logo.image = DS.symbol("shippingbox", size: 13)
+        }
+        logo.contentTintColor = .labelColor
+        logo.imageScaling = .scaleProportionallyDown
+        logo.translatesAutoresizingMaskIntoConstraints = false
+        logo.widthAnchor.constraint(equalToConstant: 20).isActive = true
+        logo.heightAnchor.constraint(equalToConstant: 20).isActive = true
+        let name = NSTextField(labelWithString: "DevBox")
+        name.textColor = DS.ink
+        name.font = .systemFont(ofSize: 13, weight: .bold)
+        let stack = NSStackView(views: [logo, name])
+        stack.orientation = .horizontal
+        stack.spacing = 7
+        stack.alignment = .centerY
+        stack.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
+        return stack
+    }
+
     /// Start/Stop grouped apart from Refresh/Search; equal 28×28 hit areas.
     private func actionsView() -> NSView {
         func make(_ symbol: String, _ tip: String, _ action: Selector) -> DSIconButton {
@@ -182,10 +213,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             }
             return button
         }
-        let run = NSStackView(views: [
-            make("play", "Start all local services", #selector(startAllClicked)),
-            make("stop", "Stop all running services", #selector(stopAllClicked)),
-        ])
+        runButtons = [
+            make("play", "Start all services and databases", #selector(startAllClicked)),
+            make("stop", "Stop all services and databases", #selector(stopAllClicked)),
+        ]
+        let run = NSStackView(views: runButtons)
         let tools = NSStackView(views: [
             make("arrow.clockwise", "Rescan all services", #selector(refreshClicked)),
             make("magnifyingglass", "Search", #selector(searchClicked)),
@@ -215,30 +247,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         return item
     }
 
-    private func brandView() -> NSView {
-        let logo = NSImageView()
-        if let image = DS.logoImage("logo") {
-            image.isTemplate = true
-            image.size = NSSize(width: 16, height: 16)
-            logo.image = image
-        } else {
-            logo.image = DS.symbol("shippingbox", size: 13)
-        }
-        logo.contentTintColor = .labelColor
-        logo.imageScaling = .scaleProportionallyDown
-        logo.translatesAutoresizingMaskIntoConstraints = false
-        logo.widthAnchor.constraint(equalToConstant: 16).isActive = true
-        logo.heightAnchor.constraint(equalToConstant: 16).isActive = true
-        let name = NSTextField(labelWithString: "DevBox")
-        name.textColor = DS.ink
-        name.font = .systemFont(ofSize: 13, weight: .bold)
-        let stack = NSStackView(views: [logo, name])
-        stack.orientation = .horizontal
-        stack.spacing = 7
-        stack.alignment = .centerY
-        return stack
-    }
-
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         switch identifier {
@@ -246,13 +254,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             let item = NSToolbarItem(itemIdentifier: identifier)
             item.view = actionsView()
             item.label = "Actions"
+            item.visibilityPriority = .high
             return item
         case .brand:
             let item = NSToolbarItem(itemIdentifier: identifier)
-            item.isNavigational = true
-            item.autovalidates = false
             item.view = brandView()
             item.label = "DevBox"
+            item.isBordered = false
             return item
         case .pages:
             let item = NSToolbarItem(itemIdentifier: identifier)
@@ -272,7 +280,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             return iconItem(identifier, label: "Search", tip: "Search (⌘F)",
                             symbol: "magnifyingglass", action: #selector(searchClicked))
         case .addInstance:
-            return iconItem(identifier, label: "New Instance", tip: "Create a database instance",
+            return iconItem(identifier, label: "New Database", tip: "Create a database",
                             symbol: "plus", action: #selector(addClicked))
         default:
             return nil
@@ -288,16 +296,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     @objc private func startAllClicked() {
-        WebUIAction.run({ ServiceOrchestrator.startAll() }, onFinish: { [weak self] result in
-            if !result.ok { WebUIAction.alert("Start failed", result.message) }
-            DevBoxApp.shared.reload(forceFresh: true, quiet: true)
-            self?.refreshClicked()
-        })
+        runAll("Starting", done: "Everything is running") { ServiceOrchestrator.startAll() }
     }
 
     @objc private func stopAllClicked() {
-        WebUIAction.run({ ServiceOrchestrator.stopAll() }, onFinish: { [weak self] result in
-            if !result.ok { WebUIAction.alert("Stop failed", result.message) }
+        runAll("Stopping", done: "Everything is stopped") { ServiceOrchestrator.stopAll() }
+    }
+
+    private func runAll(_ verb: String, done: String, _ work: @escaping () -> OperationResult) {
+        guard let content = window?.contentView, runButtons.allSatisfy(\.isEnabled) else { return }
+        runButtons.forEach { $0.isEnabled = false }
+        ToastHUD.show(message: "\(verb) all services…", in: content, symbol: "hourglass", tint: .secondaryLabelColor)
+        WebUIAction.run(work, onFinish: { [weak self] result in
+            self?.runButtons.forEach { $0.isEnabled = true }
+            if result.ok { ToastHUD.show(message: done, in: content) }
+            else { WebUIAction.alert("\(verb) everything did not finish", result.message) }
             DevBoxApp.shared.reload(forceFresh: true, quiet: true)
             self?.refreshClicked()
         })
@@ -308,6 +321,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case .databases: DevBoxApp.shared.reload(forceFresh: true)
         case .sites: container.sites.reload()
         case .services: container.services.reload()
+        case .runtimes: container.runtimes.reload()
         case .settings: container.settings.refresh()
         }
         sidebar.updateBadges()
@@ -330,11 +344,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     @objc func showDatabasesPage(_ sender: Any?) { sidebar.select(.databases) }
     @objc func showSitesPage(_ sender: Any?) { sidebar.select(.sites) }
     @objc func showServicesPage(_ sender: Any?) { sidebar.select(.services) }
+    @objc func showRuntimesPage(_ sender: Any?) { sidebar.select(.runtimes) }
     @objc func focusSearchField(_ sender: Any?) { container.focusSearch() }
     @objc func refreshAll(_ sender: Any?) { refreshClicked() }
     @objc func newInstance(_ sender: Any?) {
         if container.current != .databases { sidebar.select(.databases) }
         addClicked()
+    }
+
+    @objc func addService(_ sender: Any?) {
+        guard let window else { return }
+        AddServiceSheet.present(on: window)
     }
 
     @objc func addClicked() {
@@ -372,7 +392,7 @@ final class MainSplitController: NSSplitViewController {
 
 // MARK: - Content Container
 
-final class ContentContainerController: NSViewController, NSSearchFieldDelegate {
+final class ContentContainerController: NSViewController, NSTextFieldDelegate {
     private(set) var current: MainWindowDestination = .databases
     private(set) lazy var databases: DatabasesViewController = {
         let controller = DatabasesViewController()
@@ -390,10 +410,15 @@ final class ContentContainerController: NSViewController, NSSearchFieldDelegate 
         controller.onResultCount = { [weak self] shown, total in self?.updateCount(.services, shown, total) }
         return controller
     }()
+    private(set) lazy var runtimes: RuntimesTabController = {
+        let controller = RuntimesTabController()
+        controller.onResultCount = { [weak self] shown, total in self?.updateCount(.runtimes, shown, total) }
+        return controller
+    }()
     private(set) lazy var settings = StartupSettingsController()
     var onSummary: ((String) -> Void)?
 
-    private let searchField = NSSearchField()
+    private let searchField = DSSearchField()
     private let pageTitle = NSTextField(labelWithString: "")
     private let pageSummary = NSTextField(labelWithString: "")
     private let heading = NSStackView()
@@ -450,10 +475,8 @@ final class ContentContainerController: NSViewController, NSSearchFieldDelegate 
 
         searchField.placeholderString = "Find a database"
         searchField.delegate = self
-        searchField.controlSize = .regular
-        searchField.font = .systemFont(ofSize: 13)
         searchField.translatesAutoresizingMaskIntoConstraints = false
-        let preferredWidth = searchField.widthAnchor.constraint(equalToConstant: 240)
+        let preferredWidth = searchField.widthAnchor.constraint(equalToConstant: 264)
         preferredWidth.priority = .defaultLow
         preferredWidth.isActive = true
         searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 96).isActive = true
@@ -509,7 +532,7 @@ final class ContentContainerController: NSViewController, NSSearchFieldDelegate 
 
     func focusSearch() {
         guard current != .settings else { return }
-        view.window?.makeFirstResponder(searchField)
+        searchField.focus()
     }
 
     /// Live filtering, debounced ~120 ms.
@@ -535,6 +558,7 @@ final class ContentContainerController: NSViewController, NSSearchFieldDelegate 
         case .databases: databases.setFilterText(query)
         case .sites: sites.setFilterText(query)
         case .services: services.setFilterText(query)
+        case .runtimes: runtimes.setFilterText(query)
         case .settings: break
         }
     }
@@ -559,9 +583,11 @@ final class ContentContainerController: NSViewController, NSSearchFieldDelegate 
         case .databases: target = databases
         case .sites: target = sites
         case .services: target = services
+        case .runtimes: target = runtimes
         case .settings: target = settings
         }
         let changed = destination != current
+        let forward = destination.rawValue > current.rawValue
         current = destination
         _ = view
 
@@ -574,6 +600,8 @@ final class ContentContainerController: NSViewController, NSSearchFieldDelegate 
             searchField.placeholderString = "Find a site"
         case .services:
             searchField.placeholderString = "Find a service"
+        case .runtimes:
+            searchField.placeholderString = "Find a tool or version"
         case .settings: break
         }
 
@@ -609,7 +637,7 @@ final class ContentContainerController: NSViewController, NSSearchFieldDelegate 
         heading.isHidden = !showsSearch
         controlHeight.constant = showsSearch ? 32 : 0
         controlRow.isHidden = !showsSearch
-        pageTopPlain.constant = showsSearch ? 12 : 0
+        pageTopPlain.constant = showsSearch ? 14 : 0
         if showsSearch {
             heading.addArrangedSubview(pageTitle)
             heading.addArrangedSubview(pageSummary)
@@ -626,7 +654,7 @@ final class ContentContainerController: NSViewController, NSSearchFieldDelegate 
             applySearch()
         }
 
-        if changed { DS.fadeIn(target.view) }
+        if changed { DS.slideIn(target.view, fromRight: forward) }
 
         switch destination {
         case .databases:
@@ -635,6 +663,8 @@ final class ContentContainerController: NSViewController, NSSearchFieldDelegate 
             sites.reload()
         case .services:
             services.reload()
+        case .runtimes:
+            runtimes.reload()
         case .settings:
             settings.refresh()
         }
@@ -672,10 +702,10 @@ final class SidebarController: NSViewController {
             return view
         }
 
-        add(sectionLabel("Workspace"))
         add(item("Databases", "cylinder", .databases))
         add(item("Sites", "globe", .sites))
         add(item("Services", "server.rack", .services))
+        add(item("Runtimes", "square.stack.3d.up", .runtimes))
 
         // Bottom: hairline, Settings, status
         let bottom = NSStackView()
@@ -734,22 +764,6 @@ final class SidebarController: NSViewController {
         view = effect
     }
 
-    private func sectionLabel(_ text: String) -> NSView {
-        let root = NSView()
-        root.translatesAutoresizingMaskIntoConstraints = false
-        let label = NSTextField(labelWithString: text)
-        label.font = .systemFont(ofSize: 12, weight: .medium)
-        label.textColor = .secondaryLabelColor
-        label.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(label)
-        NSLayoutConstraint.activate([
-            root.heightAnchor.constraint(equalToConstant: 24),
-            label.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
-            label.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -4),
-        ])
-        return root
-    }
-
     override func viewDidLoad() {
         super.viewDidLoad()
         NotificationCenter.default.addObserver(self, selector: #selector(updateBadges),
@@ -757,7 +771,7 @@ final class SidebarController: NSViewController {
         NotificationCenter.default.addObserver(self, selector: #selector(updateBadges),
                                                name: .devboxStateDidChange, object: nil)
         let saved = UserDefaults.standard.string(forKey: "DevBox.lastPage")
-        select(saved == "sites" ? .sites : saved == "services" ? .services : .databases)
+        select(saved == "sites" ? .sites : saved == "services" ? .services : saved == "runtimes" ? .runtimes : .databases)
         updateBadges()
     }
 
@@ -770,6 +784,7 @@ final class SidebarController: NSViewController {
         case .databases: key = "databases"
         case .sites: key = "sites"
         case .services: key = "services"
+        case .runtimes: key = "runtimes"
         case .settings: key = nil
         }
         if let key { UserDefaults.standard.set(key, forKey: "DevBox.lastPage") }
@@ -783,13 +798,13 @@ final class SidebarController: NSViewController {
         let running = inventory.filter { $0.isRunning }.count
         let sites = WebStateMonitor.shared.current?.sites ?? []
         let webStatus = WebStateMonitor.shared.current?.status
-        let svcCount = (webStatus?.nginxRunning == true ? 1 : 0) + (webStatus?.dnsmasqRunning == true ? 1 : 0)
+        let svcCount = WebStateMonitor.shared.current.map { 2 + $0.php.count + $0.localServices.count + $0.brewServices.count } ?? 0
         for item in items {
             switch item.destination {
             case .databases: item.count = inventory.isEmpty ? "" : "\(inventory.count)"
             case .sites: item.count = sites.isEmpty ? "" : "\(sites.count)"
             case .services: item.count = svcCount > 0 ? "\(svcCount)" : ""
-            case .settings, nil: break
+            case .runtimes, .settings, nil: break
             }
         }
         let webUp = webStatus?.nginxRunning == true
@@ -861,7 +876,13 @@ final class SidebarItemView: NSView {
     override func mouseExited(with event: NSEvent) { hovered = false; refresh() }
     override func mouseDown(with event: NSEvent) { onClick?() }
 
+    /// Colours are resolved here, so they must resolve in this view's appearance:
+    /// a theme switch arrives outside any drawing pass.
     private func refresh() {
+        effectiveAppearance.performAsCurrentDrawingAppearance { applyColors() }
+    }
+
+    private func applyColors() {
         let dark = DS.isDark(self)
         let fill: NSColor
         if isSelected {
@@ -874,7 +895,7 @@ final class SidebarItemView: NSView {
         DS.setBackground(layer, fill.cgColor, duration: isSelected ? 0.18 : 0.12)
         icon.image = DS.symbol(symbol, size: 14, weight: .regular,
                                tint: isSelected ? .labelColor : .secondaryLabelColor)
-        titleLabel.textColor = isSelected ? .labelColor : NSColor.labelColor.withAlphaComponent(0.85)
+        titleLabel.textColor = isSelected ? .labelColor : .secondaryLabelColor
         titleLabel.font = .systemFont(ofSize: 13, weight: isSelected ? .medium : .regular)
     }
 
@@ -909,13 +930,13 @@ final class DatabasesViewController: NSViewController, PageAccessoryProviding {
         popup.addItems(withTitles: ["All sources", "DevBox", "DBngin", "Homebrew"])
         popup.isBordered = false
         popup.font = .systemFont(ofSize: 12.5, weight: .medium)
-        popup.contentTintColor = .secondaryLabelColor
+        popup.contentTintColor = DS.muted
         popup.target = self
         popup.action = #selector(sourceChanged)
         return popup
     }()
-    private lazy var newButton = DS.textButton("New instance", symbol: "plus",
-                                               target: self, action: #selector(newDatabaseClicked))
+    private lazy var newButton = DS.pageActionButton("New Database",
+                                                     target: self, action: #selector(newDatabaseClicked))
 
     var filters: [NSView] { [runningToggle, sourcePopup] }
     var accessoryViews: [NSView] { [newButton] }
@@ -1061,8 +1082,8 @@ final class DatabasesViewController: NSViewController, PageAccessoryProviding {
                                  detail: "Scanning DevBox, DBngin and Homebrew.")
         } else if inventory.isEmpty {
             emptyState.configure(symbol: "cylinder", title: "No databases yet",
-                                 detail: "Create a local MySQL, PostgreSQL, MariaDB or Redis instance. DBngin and Homebrew services show up here automatically.",
-                                 actionTitle: "Create an instance", action: { [weak self] in self?.newDatabaseClicked() })
+                                 detail: "Add PostgreSQL, MySQL or Redis. Databases from DBngin and Homebrew appear here on their own.",
+                                 actionTitle: "New Database…", action: { [weak self] in self?.newDatabaseClicked() })
         } else {
             emptyState.configure(symbol: "magnifyingglass", title: "No matching databases",
                                  detail: "Nothing matches the current search or filters.",
@@ -1088,7 +1109,7 @@ final class DatabasesViewController: NSViewController, PageAccessoryProviding {
     private func updateSummary() {
         let running = inventory.filter { $0.isRunning }.count
         let summaryText = inventory.isEmpty
-            ? "No databases configured"
+            ? ""
             : "\(running) of \(inventory.count) running"
         onSummaryUpdate?(summaryText, running > 0)
     }
@@ -1327,7 +1348,7 @@ final class DBRowView: NSTableCellView {
 
     private(set) var db: ManagedDB?
     private let background = ListRowBackground()
-    private let logo = ChipIconView(side: 24)
+    private let logo = ChipIconView(side: 32, tile: true)
     private let nameLabel = NSTextField(labelWithString: "")
     private let sourceTag = TextChipView()
     private let metaLabel = NSTextField(labelWithString: "")
@@ -1414,11 +1435,11 @@ final class DBRowView: NSTableCellView {
         if let pending {
             statusPill.configure(color: .systemOrange, text: pending.label)
         } else if !db.engineAvailable && !db.isRunning {
-            statusPill.configure(color: .systemRed, text: "missing")
+            statusPill.configure(color: .systemRed, text: "Missing")
         } else if db.isRunning {
-            statusPill.configure(color: .systemGreen, text: "running")
+            statusPill.configure(color: .systemGreen, text: "Running")
         } else {
-            statusPill.configure(color: .tertiaryLabelColor, text: "stopped")
+            statusPill.configure(color: .tertiaryLabelColor, text: "Stopped")
         }
 
         let busy = pending != nil

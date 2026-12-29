@@ -13,16 +13,29 @@ PHP-FPM: one window, one menu bar icon, one CLI.
 
 ![Databases page](docs/screenshots/databases-dark.png)
 
+![Add a service](docs/screenshots/add-service-dark.png)
+
+![Runtimes](docs/screenshots/runtimes-dark.png)
+
 ## Features
 
 - **One window for everything** - databases, sites and services, mirrored in the
   menu bar panel.
 - **Real hostnames, real HTTPS** - every folder under a parked path answers on
   `name.test` over HTTP and HTTPS, with a certificate your Mac already trusts.
+- **One click to add a service** - databases, PHP, Node.js, Composer, Mailpit,
+  Meilisearch and Memcached. DevBox downloads it, configures it and starts it;
+  a database also gets a free port.
+- **Every version in one place** - the Runtimes page lists what mise, Homebrew,
+  DevBox, nvm, fnm, asdf, pyenv and others installed. Install, switch, update and
+  remove versions of Node.js, PHP, Python, Go, Bun and database engines.
+- **Updates on one click** - an Update button appears next to a runtime or service
+  with a newer version. DevBox looks at most once a day, only while you have the page open.
 - **Adopts what is already installed** - engines and services found on the
   machine appear next to the ones DevBox creates itself.
 - **Low overhead** - `posix_spawn` instead of `Process`, `libproc` instead of
-  `ps`, no service polling, no timers while idle.
+  `ps`, no service polling, no timers while idle. MySQL runs without the
+  performance schema and Redis with `hz 1`, so idle servers stay small.
 - **No shell anywhere**, and the privileged helper authenticates its clients by
   uid.
 
@@ -56,9 +69,9 @@ the helper, the web stack needs it.
 .build/release/devboxctl service start-all
 ```
 
-1. **Sites -> Add... -> Park Folder** and pick your projects directory. Every
+1. **Sites -> Add Site... -> Park Folder** and pick your projects directory. Every
    immediate subdirectory becomes a `<name>.test` site.
-2. **Services -> Install PHP...** (or `devboxctl php install 8.4`).
+2. **Services -> Add Service**, then install PHP (or `devboxctl service add php`).
 3. Open `http://my-app.test`. No port, no hosts file, no per-project setup.
 
 The default PHP version, ports and per-site pins live in **Services -> Web
@@ -82,6 +95,8 @@ devboxctl share <site-or-proxy>          # temporary public URL
 devboxctl php list | use <v> | pin <site> <v|none> | status <v> | install <v>
 devboxctl nginx list | use <build> | update | config [--edit]
 devboxctl node list | install <v> | use <v> | pin <site> <v|none>
+devboxctl runtime list | versions <id> | install|use|remove <id> <version> | update <id> | outdated
+devboxctl service list | add <id> [version] | start|stop|remove <id>
 devboxctl service start-all|stop-all | doctor [--full] | tld [<tld>]
 ```
 
@@ -127,6 +142,8 @@ work remotely. See
 - Instances: `~/Library/Application Support/DevBox/instances.json`
 - Runtime, config, CA, certificates and logs:
   `~/Library/Application Support/DevBox` (override with `DEVBOX_HOME`)
+- Mailpit, Meilisearch and Memcached data and logs:
+  `~/Library/Application Support/DevBox/services/<id>`
 - Downloaded engines: `/Users/Shared/DBngin/<kind>/<version>`
 
 ## Known limits
@@ -135,6 +152,8 @@ work remotely. See
   nothing is bundled.
 - Database major versions are not migrated automatically. Create a separate
   instance and data directory instead.
+- MySQL instances start with `performance_schema` off, which also overrides a
+  `my.cnf` that turns it on.
 - The app is ad-hoc signed, not notarized, so Gatekeeper asks for confirmation on
   first launch on another Mac.
 
@@ -148,7 +167,7 @@ work remotely. See
 ./scripts/test-tunnel-nginx.sh
 ./scripts/test-tunnel-readiness.sh
 ./scripts/test-database-accounts.sh     # real servers on ephemeral ports
-./scripts/test-screenshots.sh           # regenerate the two images above
+./scripts/test-screenshots.sh           # regenerate the images above
 ```
 
 None of these stop a running service. The optional tests use temporary

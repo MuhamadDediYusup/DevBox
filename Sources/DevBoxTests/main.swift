@@ -354,6 +354,21 @@ do {
     try? FileManager.default.removeItem(at: WebRuntime.settingsURL)
 }
 
+do {
+    let base = WebSettings(defaultPHP: "8.3")
+    expect(base.save(), "save baseline settings")
+    var first = base; first.proxies["first"] = 5173
+    var second = base; second.proxies["second"] = 5174
+    expect(first.save(replacing: base), "first concurrent writer wins")
+    expect(!second.save(replacing: base), "stale writer is refused")
+    expectEqual(WebSettings.load(), first, "the first writer's change survives")
+    try? FileManager.default.removeItem(at: WebRuntime.settingsURL)
+}
+for tld in ["test", "my-dev1"] { expect(WebSettings.isValidDNSSettings(tld: tld, loopback: "127.0.0.1"), "tld \(tld) ok") }
+for tld in ["1test", "Test", "a.b", "dev-", ""] {
+    expect(!WebSettings.isValidDNSSettings(tld: tld, loopback: "127.0.0.1"), "tld \(tld) matches the helper's refusal")
+}
+
 expect(EngineInstaller.install(EngineVersion(kind: .redis, version: "99.99.99"))
        .contains("verified catalog"), "installer rejects versions outside its catalog")
 expect(!TLSManager.issue(for: "../escape").ok, "certificate issuance rejects path-like host names")
@@ -437,7 +452,7 @@ expectEqual(EngineProcess.bindArguments(for: .mysql), ["--bind-address=127.0.0.1
             "MySQL listens on loopback only")
 expectEqual(EngineProcess.bindArguments(for: .mariadb), ["--bind-address=127.0.0.1"],
             "MariaDB listens on loopback only")
-expectEqual(EngineProcess.optionalArguments(for: .mysql), ["--mysqlx=OFF"],
+expectEqual(EngineProcess.optionalArguments(for: .mysql), ["--mysqlx=OFF", "--performance-schema=OFF"],
             "MySQL disables the unused shared X Protocol socket")
 expectEqual(EngineProcess.optionalArguments(for: .mariadb), [],
             "MariaDB has no MySQL X Protocol option")
@@ -1006,6 +1021,8 @@ if let pool = try? String(contentsOfFile: fakePHP85.poolConfPath, encoding: .utf
     expect(pool.contains("pm = ondemand"), "php pool spawns workers on demand")
     expect(pool.contains("pm.process_idle_timeout = 10s"), "idle php workers exit after 10s")
     expect(pool.contains("pm.max_requests = 500"), "php workers recycle after 500 requests")
+    expect(pool.contains("request_terminate_timeout_track_finished = yes"),
+           "the request limit also covers work after fastcgi_finish_request")
     expect(!pool.contains("pm.start_servers"), "ondemand pool has no spare-server settings")
 } else {
     expect(false, "pool conf readable after write")
@@ -1296,6 +1313,50 @@ try! Data("bad JSON".utf8).write(to: preferencesURL)
 expect(!startupPreferences.save().ok, "corrupt startup preferences cannot be overwritten")
 try! goodPreferences.write(to: preferencesURL)
 
+try! Data(#"{"startOnOpen":true,"nginx":true,"dns":false,"phpVersions":["8.4"],"databaseIDs":[],"brewPHPVersions":[]}"#.utf8)
+    .write(to: preferencesURL)
+let olderPreferences = ServicePreferences.load()
+expect(olderPreferences.startOnOpen && olderPreferences.nginx && olderPreferences.phpVersions == ["8.4"]
+       && olderPreferences.localServiceIDs.isEmpty, "preferences saved before local services existed are kept")
+expect(olderPreferences.save().ok, "older preferences can be saved again")
+try! goodPreferences.write(to: preferencesURL)
+
+// MARK: Service catalog
+
+expectEqual(Set(ServiceCatalog.offers.map(\.id)).count, ServiceCatalog.offers.count, "catalog ids are unique")
+for case .database(let kind) in ServiceCatalog.offers.map(\.kind) {
+    for version in ServiceCatalog.offer(kind.rawValue)!.versions {
+        expect(EngineInstaller.catalog.contains(EngineVersion(kind: kind, version: version)),
+               "\(kind.rawValue) \(version) can be downloaded")
+    }
+}
+expect(!ServiceCatalog.engineVersions(.mysql, appleSilicon: false).contains { $0.hasSuffix("_arm64") },
+       "Intel Macs are not offered an Apple silicon build")
+expectEqual(ServiceCatalog.displayVersion("9.5.0_arm64"), "9.5.0", "archive suffix is hidden")
+expectEqual(ServiceCatalog.availableName("mysql", taken: []), "mysql", "first instance uses the plain name")
+expectEqual(ServiceCatalog.availableName("mysql", taken: ["MySQL", "mysql-2"]), "mysql-3", "taken names are skipped")
+expectEqual(ServiceCatalog.availablePort(from: 3306, reserved: [3306, 3308], inUse: { $0 == 3307 }), 3309,
+            "reserved and busy ports are skipped")
+expect(ServiceCatalog.availablePort(from: 3306, reserved: [], inUse: { _ in true }) == nil, "no free port is reported")
+expect(LocalServices.all.allSatisfy { service in service.ports.allSatisfy { service.endpoint.contains("\($0)") } },
+       "every local service shows all of its ports")
+expect(!ServiceCatalog.install(ServiceCatalog.offer("php")!, version: "8.4;rm").ok, "unlisted versions are refused")
+let catalogState = ServiceCatalog.State(installed: ["php": ["8.4"], "mysql": ["8.4.2"], "mailpit": []], homebrew: true)
+expect(catalogState.isInstalled(ServiceCatalog.offer("php")!, version: "8.4"), "an installed PHP version is marked")
+expect(!catalogState.isInstalled(ServiceCatalog.offer("php")!, version: "8.3"), "another PHP version can be added")
+expect(!catalogState.isInstalled(ServiceCatalog.offer("mysql")!, version: "8.4.2"), "a second MySQL can be added")
+expect(catalogState.isInstalled(ServiceCatalog.offer("mailpit")!, version: nil), "an added service is marked")
+expectEqual(NodeManager.parseReleases(Data(#"[{"version":"v27.0.0-alpha.0","lts":false},{"version":"v26.15.1","lts":"Kr"}]"#.utf8)),
+            [AvailableVersion("26.15.1", note: "LTS Kr")], "releases are read, pre-releases skipped, LTS marked")
+expect(NodeManager.parseReleases(Data("<html>".utf8)).isEmpty, "a bad release list is refused")
+for service in LocalServices.all {
+    let arguments = service.arguments(service.markerPath, service.dataDir.path)
+    expect(arguments.contains(service.markerPath), "\(service.id) can be recognised by its data path")
+    expect(!arguments.contains { $0.contains("0.0.0.0") } && arguments.contains { $0.contains("127.0.0.1") },
+           "\(service.id) listens on loopback only")
+}
+expect(LocalServices.added().isEmpty, "nothing is added by default")
+
 for invalid in ["8..4", ".8.4", "8.4.", "8.4/../../", "8.4;touch", "８.４"] {
     expect(PHPInstaller.normalize(invalid) == nil, "reject malformed PHP version \(invalid)")
 }
@@ -1348,6 +1409,203 @@ expect(!PHPInstaller.install("8.9").ok, "PHP install propagates a package manage
 let listedPackages = RuntimeInstaller.availablePackages()
 expectEqual(Set(listedPackages.packages), Set(["php@8.4", "mysql@8.4", "postgresql@17", "redis", "nginx"]),
             "version discovery filters untrusted output into supported packages")
+
+// MARK: Runtimes
+
+do {
+    let fm = FileManager.default
+    func script(_ path: String, _ body: String) {
+        try! fm.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try! "#!/bin/sh\n\(body)\n".write(toFile: path, atomically: true, encoding: .utf8)
+        try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+    }
+    let log = testRoot.path + "/mise-calls", mise = testRoot.path + "/fake-mise"
+    func calls() -> [String] {
+        defer { try? fm.removeItem(atPath: log) }
+        return ((try? String(contentsOfFile: log, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+    script(mise, """
+    shift 2
+    echo "${MISE_OFFLINE:-0} $*" >> "\(log)"
+    case "$1" in
+      ls) echo 'mise WARN  a newer version is available'
+          echo '{'
+          echo '"node":[{"version":"24.24.0","install_path":"/m/24","installed":true,"active":false},'
+          echo '{"version":"26.15.1","requested_version":"latest","source":{"path":"/c"},"installed":true,"active":true}],'
+          echo '"go":[{"version":"1.24.13","requested_version":"1.24.13","source":{"path":"/c"},"installed":true,"active":true}],'
+          echo '"python":[{"version":"3.12","requested_version":"3.12","source":{"path":"/c"},"installed":false,"active":false}]}' ;;
+      ls-remote) printf '3.12.1\\n3.13.0\\npypy3.10-7.3\\n' ;;
+      install) echo 'mise ERROR no such version' >&2; exit 1 ;;
+    esac
+    """)
+    let realCandidates = MiseManager.candidates
+    defer { MiseManager.candidates = realCandidates }
+
+    MiseManager.candidates = { [] }
+    expectEqual(RuntimeManager.offers().first?.manager, .node, "without mise, Node.js comes from DevBox")
+    MiseManager.candidates = { [mise] }
+    expectEqual(RuntimeManager.offers().first?.manager, .mise, "with mise, Node.js goes through mise")
+
+    let tools = RuntimeManager.inventory().filter { $0.manager == .mise }
+    expect(calls().first?.hasPrefix("1 ls --json") == true, "listing works offline")
+    expectEqual(tools.map(\.name), ["Go", "Node.js", "Python"], "tools are read past mise's warnings")
+    let node = tools[1], go = tools[0], python = tools[2]
+    expectEqual(node.versions.map(\.id), ["26.15.1", "24.24.0"], "versions are newest first")
+    expectEqual(node.current?.id, "26.15.1", "the global version is the default")
+    expect(node.canUpdate && !go.canUpdate, "a pinned version is not offered an update")
+    expect(python.versions.isEmpty && !python.canSwitch, "a configured but missing version is not shown as installed")
+
+    expect(RuntimeManager.use(node, version: "24.24.0").ok, "switches a mise default")
+    expectEqual(calls().last, "1 use -g -y -q node@24.24.0", "switching is global and offline")
+    expect(!RuntimeManager.remove(node, version: "26.15.1").ok, "the default stays while another version is installed")
+    expect(!calls().contains { $0.contains("uninstall") }, "a refused removal never reaches mise")
+    expect(RuntimeManager.remove(node, version: "24.24.0").ok, "removes another version")
+    expect(calls().contains("1 uninstall -y -q node@24.24.0"), "removes exactly one version")
+    expect(RuntimeManager.remove(go, version: "1.24.13").ok, "removes the only version")
+    expectEqual(Array(calls().suffix(2)), ["1 unuse -g -y -q --no-prune go", "1 uninstall -y -q go@1.24.13"],
+                "the only version also leaves mise's config")
+    script(mise + "-ok", "shift 2; echo \"${MISE_OFFLINE:-0} $*\" >> '\(log)'")
+    MiseManager.candidates = { [mise + "-ok"] }
+    expect(RuntimeManager.install(node, version: "22.20.0", makeDefault: true).ok, "installs and selects a version")
+    expectEqual(calls(), ["0 install -y -q node@22.20.0", "1 use -g -y -q node@22.20.0"],
+                "only the download itself goes online")
+    MiseManager.candidates = { [mise] }
+    let failed = RuntimeManager.install(node, version: "99.0.0", makeDefault: false)
+    expect(!failed.ok && failed.message.contains("no such version"), "mise's reason is reported")
+    expect(!RuntimeManager.install(node, version: "--force", makeDefault: true).ok, "a version cannot be an option")
+    expect(!RuntimeManager.install(node, version: "1 2", makeDefault: true).ok, "a version cannot hold spaces")
+    _ = calls()
+    expectEqual(try? RuntimeManager.available(python).get().map(\.version), ["3.13.0", "3.12.1", "pypy3.10-7.3"],
+                "releases come before alternative builds")
+
+    script(mise, "printf 'mise ERROR sh failed\\nmise ERROR Failed to install core:node@latest: sh exited with non-zero status: exit code 1\\n' >&2; exit 1")
+    let postinstall = MiseManager.update("node")
+    expect(!postinstall.ok && postinstall.message.contains("postinstall") && postinstall.message.contains("corepack"),
+           "a failing postinstall command is explained")
+    script(mise, "echo 'mise ERROR error parsing config file' >&2; exit 1")
+    expect(RuntimeManager.inventory().contains { $0.name == "mise" && $0.source.contains("error parsing config file") },
+           "an unreadable mise config is reported, not hidden")
+
+    let installs = testRoot.path + "/mise-installs"
+    script(installs + "/node/24.24.0/bin/node", "exit 0")
+    try! fm.createSymbolicLink(atPath: installs + "/node/24", withDestinationPath: "24.24.0")
+    expectEqual(MiseManager.nodeBuilds(root: installs).map(\.version), ["24.24.0"], "projects can use mise's Node builds")
+
+    // Homebrew languages and services
+    let brew = testBrewRoot.path
+    for (formula, requested) in [("openjdk@17", true), ("python@3.13", false)] {
+        try! fm.createDirectory(atPath: "\(brew)/Cellar/\(formula)/17.0.1", withIntermediateDirectories: true)
+        try! fm.createDirectory(atPath: "\(brew)/opt/\(formula)", withIntermediateDirectories: true)
+        try! "{\"installed_on_request\":\(requested)}".write(toFile: "\(brew)/opt/\(formula)/INSTALL_RECEIPT.json",
+                                                             atomically: true, encoding: .utf8)
+    }
+    let formulas = RuntimeManager.inventory().filter { if case .formula = $0.manager { return true }; return false }
+    expectEqual(formulas.map(\.key), ["openjdk@17"], "a dependency is not listed as the user's own")
+
+    for formula in ["devbox-test-service", "nginx", "postgresql@17", "devbox-test-tool"] {
+        try! fm.createDirectory(atPath: "\(brew)/Cellar/\(formula)/1.0", withIntermediateDirectories: true)
+        try! fm.createDirectory(atPath: "\(brew)/opt/\(formula)", withIntermediateDirectories: true)
+        if formula != "devbox-test-tool" {
+            fm.createFile(atPath: "\(brew)/opt/\(formula)/homebrew.mxcl.\(formula).plist", contents: nil)
+        }
+    }
+    expectEqual(BrewServices.formulas(), ["devbox-test-service"], "only services without their own page are listed")
+    expect(!BrewServices.set("../evil", running: true).ok, "unknown services are refused")
+    try! fm.removeItem(atPath: "\(brew)/Cellar/nginx")
+    try! fm.removeItem(atPath: "\(brew)/Cellar/postgresql@17")
+
+    // Updates
+    expect(UpdateChecker.isNewer("1.31.11", than: "1.31.9"), "versions compare by number")
+    expect(UpdateChecker.isNewer("3.2.6_2", than: "3.2.6_1") && UpdateChecker.isNewer("3.2.6_1", than: "3.2.6"),
+           "a Homebrew rebuild counts as newer")
+    expect(!UpdateChecker.isNewer("1.31.9", than: "1.31.9_1") && !UpdateChecker.isNewer("3.5.10", than: "3.6.3"),
+           "an older version is never an update")
+    expect(!UpdateChecker.isNewer("temurin-22", than: "temurin-21"), "versions without an order are not announced")
+    expectEqual(UpdateChecker.parseFormula(#"{"versions":{"stable":"1.2.3"},"revision":2}"#), "1.2.3_2", "reads a formula")
+    expectEqual(UpdateChecker.parseFormula("<html>"), nil, "ignores an error page")
+    expectEqual(UpdateChecker.parsePHPFormula("class PhpAT85\n  url \"https://www.php.net/distributions/php-8.5.14.tar.xz\"\n  revision 1\n"),
+                "8.5.14_1", "reads the PHP tap")
+    expectEqual(UpdateChecker.split("{\n}\nM 200\n\nM 404\nx\nM 200\n", marker: "M", count: 4), ["{\n}", nil, "x", nil],
+                "a failed address does not shift the others")
+    expect(UpdateChecker.isUpdatableEngine("postgresql@17") && UpdateChecker.isUpdatableEngine("redis")
+           && !UpdateChecker.isUpdatableEngine("mysql"), "an engine update never crosses a major version")
+
+    try! fm.createDirectory(atPath: "\(brew)/Cellar/go/1.24.0", withIntermediateDirectories: true)
+    try! #"{"installed_on_request":true,"source":{"tap":"homebrew/core"}}"#
+        .write(toFile: "\(brew)/Cellar/go/1.24.0/INSTALL_RECEIPT.json", atomically: true, encoding: .utf8)
+    try! fm.createSymbolicLink(atPath: "\(brew)/opt/go", withDestinationPath: "../Cellar/go/1.24.0")
+    script(mise, """
+    shift 2
+    echo "${MISE_OFFLINE:-0} $*" >> "\(log)"
+    case "$1" in
+      ls) echo '{"node":[{"version":"22.1.0","requested_version":"22","source":{"path":"/c"},"installed":true,"active":true}],'
+          echo '"bun":[{"version":"1.3.8","requested_version":"1.3.8","source":{"path":"/c"},"installed":true,"active":true}]}' ;;
+      latest) echo 22.9.0 ;;
+    esac
+    """)
+    let realFetch = UpdateChecker.fetch, realReleases = NodeManager.releases
+    NodeManager.releases = { [] }
+    defer { UpdateChecker.fetch = realFetch; NodeManager.releases = realReleases; UpdateChecker.forget(); try? fm.removeItem(at: UpdateChecker.file) }
+    UpdateChecker.forget()
+    var asked: [String] = []
+    UpdateChecker.fetch = { urls in
+        asked = urls
+        return urls.map { $0.hasSuffix("/go.json") ? #"{"versions":{"stable":"1.25.0"},"revision":0}"# : nil }
+    }
+    func brewGo() -> RuntimeTool { RuntimeManager.inventory().first { $0.id == "brew:go" }! }
+    func miseTool(_ key: String) -> RuntimeTool { RuntimeManager.inventory().first { $0.id == "mise:\(key)" }! }
+    expect(UpdateChecker.isDue, "a first check is due")
+    expect(UpdateChecker.updates(for: RuntimeManager.inventory()).isEmpty, "nothing is announced before a check")
+    _ = calls()
+    expect(UpdateChecker.check().ok, "checks for updates")
+    expect(asked.contains("https://formulae.brew.sh/api/formula/go.json"), "asks Homebrew about installed formulas")
+    expect(!asked.contains { $0.contains("openjdk") }, "a formula from an unknown tap is not asked about")
+    expect(calls().filter { $0.contains("latest") } == ["0 latest -q node@22"], "a pinned mise version is not looked up")
+    expectEqual(UpdateChecker.update(for: brewGo()), "1.25.0", "a newer formula is announced")
+    expectEqual(UpdateChecker.update(for: miseTool("node")), "22.9.0", "a newer version in mise's range is announced")
+    expectEqual(UpdateChecker.update(for: miseTool("bun")), nil, "a pinned version has no update")
+    expect(!UpdateChecker.isDue, "the next check waits a day")
+    UpdateChecker.forget()
+    expect(!UpdateChecker.isDue, "a restart does not check again")
+    expectEqual(UpdateChecker.update(for: brewGo()), "1.25.0", "answers survive a restart")
+
+    UpdateChecker.fetch = { $0.map { _ in nil } }
+    script(mise, "shift 2; [ \"$1\" = ls ] && echo '{}' || exit 1")
+    expect(!UpdateChecker.check().ok, "a check without a connection fails")
+    expectEqual(UpdateChecker.update(for: brewGo()), "1.25.0", "and keeps the last answers")
+    try! fm.removeItem(atPath: "\(brew)/opt/go")
+    try! fm.createDirectory(atPath: "\(brew)/Cellar/go/1.25.0", withIntermediateDirectories: true)
+    try! fm.copyItem(atPath: "\(brew)/Cellar/go/1.24.0/INSTALL_RECEIPT.json", toPath: "\(brew)/Cellar/go/1.25.0/INSTALL_RECEIPT.json")
+    try! fm.createSymbolicLink(atPath: "\(brew)/opt/go", withDestinationPath: "../Cellar/go/1.25.0")
+    expectEqual(UpdateChecker.update(for: brewGo()), nil, "an installed update is no longer announced")
+    try! "not json".write(to: UpdateChecker.file, atomically: true, encoding: .utf8)
+    UpdateChecker.forget()
+    expect(UpdateChecker.isDue && UpdateChecker.update(for: brewGo()) == nil, "a damaged file only causes a new check")
+
+    NodeManager.releases = { [.init("24.1.0"), .init("22.9.0", note: "LTS Jod"), .init("22.8.0", note: "LTS Jod")] }
+    expectEqual(NodeManager.newest(inMajorOf: "22.1.0"), "22.9.0", "Node.js updates stay in their major version")
+
+    let nginxStub = testRoot.path + "/nginx-stub"
+    script(nginxStub, "echo x >> '\(log)'; echo 'nginx version: nginx/1.2.3' >&2")
+    _ = calls()
+    expect(NginxManager.version(of: nginxStub) == "1.2.3" && NginxManager.version(of: nginxStub) == "1.2.3" && calls().count == 1,
+           "an unchanged nginx is asked for its version once")
+    script(nginxStub, "echo 'nginx version: nginx/1.2.40' >&2")
+    expectEqual(NginxManager.version(of: nginxStub), "1.2.40", "a replaced nginx is asked again")
+
+    // Engines in use stay
+    let engineRoot = SharedRoot.ownURL.appendingPathComponent("redis/6.6.6")
+    script(engineRoot.path + "/bin/redis-server", "exit 0")
+    let instance = ServiceInstance(id: UUID(), name: "keeps-engine", engine: EngineVersion(kind: .redis, version: "6.6.6"),
+                                   port: 6399, dataDir: testRoot.appendingPathComponent("keeps-engine"))
+    expect(Store.save([instance]), "save an instance that uses the engine")
+    let redis = RuntimeManager.inventory().first { $0.manager == .engine(.redis) }
+    expect(redis.flatMap { RuntimeManager.removalBlocker($0, version: "6.6.6") }?.contains("keeps-engine") == true,
+           "an engine used by a database cannot be removed")
+    expect(Store.remove(id: instance.id), "remove the instance again")
+    expect(redis.map { RuntimeManager.removalBlocker($0, version: "6.6.6") } == .some(nil), "an unused engine can be removed")
+    try! fm.removeItem(at: engineRoot)
+}
 
 let fakeMySQLBin = testBrewRoot.appendingPathComponent("opt/mysql@8.4/bin")
 let fakeMySQLCellar = testBrewRoot.appendingPathComponent("Cellar/mysql@8.4/8.4.10")
@@ -1461,6 +1719,43 @@ expect(sanitized("load_module /tmp/evil.so;", main: true) == nil, "load_module r
 expect(sanitized("server { content_by_lua_block { os.execute('x') } }") == nil, "lua rejected")
 expect(sanitized("perl_modules /tmp;", main: true) == nil, "perl rejected")
 expect(sanitized("user root;") == nil, "user outside main rejected")
+expect(sanitized("ssl_engine /tmp/evil;", main: true) == nil, "ssl_engine rejected")
+expect(sanitized("server { ssl_certificate_key engine:/tmp/evil:x; }") == nil, "engine key rejected")
+expect(sanitized("proxy_ssl_key_log /etc/x;") == nil, "key log rejected")
+let cacheOut = sanitized("proxy_cache_path /etc keys_zone=a:1m;") ?? ""
+expect(cacheOut.contains("/r/run/proxy_cache-") && !cacheOut.contains("/etc"), "cache path confined to the run dir")
+expect(sanitized("include fastcgi_params;")?.contains("/r/root-config/fastcgi_params") == true,
+       "relative include resolves inside the root copy")
+expect(sanitized("include ../../etc/x;") == nil, "relative include traversal rejected")
+do {
+    let fm = FileManager.default
+    let base = URL(fileURLWithPath: realpath(testRoot.path, nil).map { p in defer { free(p) }; return String(cString: p) }!)
+        .appendingPathComponent("staging", isDirectory: true)
+    let user = base.appendingPathComponent("user").path, brew = base.appendingPathComponent("brew").path
+    try! fm.createDirectory(atPath: user, withIntermediateDirectories: true)
+    try! fm.createDirectory(atPath: brew + "/servers", withIntermediateDirectories: true)
+    func write(_ text: String, _ path: String) { try! text.write(toFile: path, atomically: true, encoding: .utf8) }
+    let ctx = NginxStagingContext(userConfigDir: user, rootConfigDir: base.path + "/root", rootLogDir: "/r/log",
+                                  rootRunDir: "/r/run", runAsUser: "alice", allowedIncludeDirs: [brew])
+    write("http { include \(brew)/mime.types; include \(brew)/servers/*; }", user + "/nginx.conf")
+    write("types { text/html html; }", brew + "/mime.types")
+    write("include \(brew)/nested.conf;", brew + "/servers/a.conf")
+    write("gzip on;", brew + "/nested.conf")
+    expectEqual(NginxConfigSanitizer.stage(context: ctx), nil, "external includes are staged")
+    let staged = base.path + "/root/external" + brew
+    let main = (try? String(contentsOfFile: base.path + "/root/nginx.conf", encoding: .utf8)) ?? ""
+    expect(main.contains("\"\(staged)/mime.types\"") && main.contains("\"\(staged)/servers/*\""),
+           "external includes point at the root-owned copy")
+    expect(fm.fileExists(atPath: staged + "/nested.conf"), "nested external include is copied")
+    write("load_module /tmp/evil.so;", brew + "/nested.conf")
+    expect(NginxConfigSanitizer.stage(context: ctx)?.contains("load_module") == true,
+           "load_module in a nested external include is rejected")
+    expect(fm.fileExists(atPath: staged + "/nested.conf"), "a rejected tree keeps the previous copy")
+    try! fm.removeItem(atPath: brew + "/nested.conf")
+    expect(NginxConfigSanitizer.stage(context: ctx) != nil, "missing external include is reported")
+    try! fm.createSymbolicLink(atPath: brew + "/nested.conf", withDestinationPath: "/etc/hosts")
+    expect(NginxConfigSanitizer.stage(context: ctx) != nil, "symlinked external include is rejected")
+}
 expect(sanitized("include /etc/sudoers;") == nil, "include outside tree rejected")
 expect(sanitized("include /u/config/../../etc/x;") == nil, "include traversal rejected")
 let mainOut = sanitized("user root wheel;\nworker_processes 1;\nevents { worker_connections 64; }\nhttp { include /u/config/nginx/*.conf; error_log /u/config/Log/x.log; }", main: true)

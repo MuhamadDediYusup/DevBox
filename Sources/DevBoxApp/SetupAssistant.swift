@@ -47,7 +47,7 @@ enum SetupState {
         let script = "do shell script \(appleScriptString(command)) with administrator privileges"
         let r = Command.run("/usr/bin/osascript", ["-e", script], timeout: 300)
         if r.ok { return .success(r.trimmed.isEmpty ? "Done" : r.trimmed) }
-        if r.output.contains("-128") { return .failure("Cancelled — the helper was not installed.") }
+        if r.output.contains("-128") { return .failure("Cancelled. The helper was not installed.") }
         return .failure(r.trimmed.isEmpty ? "Administrator command failed" : r.trimmed)
     }
 
@@ -60,7 +60,7 @@ enum SetupState {
         guard result.ok else { return result }
         _ = Backoff.wait(timeout: 5) { DaemonClient.isAvailable() }
         return DaemonClient.isAvailable() ? result
-            : .failure("Helper installed but not answering.\n\(result.message)")
+            : .failure("The helper is installed but not answering.\n\(result.message)")
     }
 
     struct Check { let title: String; let ok: Bool; let detail: String }
@@ -72,6 +72,7 @@ enum SetupState {
         let outdated = daemon && helperOutdated()
         let shell = ShellSetup.status()
         let pathOK = shell.contains { $0.installed }
+        let hasPHP = !PHPManager.installed().isEmpty
         let phpLink = FileManager.default.isExecutableFile(atPath: WebRuntime.binDir.appendingPathComponent("php").path)
         return [
             Check(title: "Helper service", ok: daemon && !outdated,
@@ -80,10 +81,11 @@ enum SetupState {
                   detail: status.nginxRunning ? "Running" : "Stopped"),
             Check(title: "DNS (.\(settings.tld))", ok: status.dnsmasqRunning && status.resolverInstalled,
                   detail: status.dnsmasqRunning ? (status.resolverInstalled ? "Resolving" : "Resolver missing") : "Stopped"),
-            Check(title: "PHP CLI in terminal", ok: pathOK && phpLink,
-                  detail: !phpLink ? "No PHP linked" : pathOK ? "php on PATH (open a new terminal)" : "PATH not set"),
+            // PHP is optional, so a Mac without it can still finish setup.
+            Check(title: "PHP in Terminal", ok: !hasPHP || pathOK && phpLink,
+                  detail: !hasPHP ? "Not installed. Add it anytime from Services" : !phpLink ? "Not linked yet" : pathOK ? "php on PATH (open a new terminal)" : "PATH not set"),
             Check(title: "Databases ready", ok: true,
-                  detail: databaseCount == 0 ? "No instances yet — add one anytime" : "\(databaseCount) instance\(databaseCount == 1 ? "" : "s")"),
+                  detail: databaseCount == 0 ? "None yet. Add one anytime from Databases" : "\(databaseCount) instance\(databaseCount == 1 ? "" : "s")"),
         ]
     }
 
@@ -154,7 +156,7 @@ final class SetupAssistantController: NSWindowController {
 
     private func build() {
         guard let content = window?.contentView else { return }
-        let title = NSTextField(labelWithString: "Welcome to DevBox")
+        let title = NSTextField(labelWithString: "Set up DevBox")
         title.font = .systemFont(ofSize: 20, weight: .semibold)
         let sub = NSTextField(wrappingLabelWithString:
             "DevBox needs a small helper to serve .test sites on ports 80/443 and DNS. macOS will ask for your password once.")
@@ -244,7 +246,11 @@ final class SetupAssistantController: NSWindowController {
 
     @objc private func runSetup() {
         guard !busy else { return }
-        if primary.title == "Done" { close(); return }
+        if primary.title == "Done" {
+            close()
+            DevBoxApp.shared.openMainWindow()
+            return
+        }
         guard SetupState.gate.beginInstall(userInitiated: true) else { return }
         busy = true
         primary.isEnabled = false

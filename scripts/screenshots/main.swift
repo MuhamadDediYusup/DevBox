@@ -23,13 +23,14 @@ extension Notification.Name {
 }
 
 enum PendingOp: String {
-    case starting, stopping, restarting, deleting
+    case starting, stopping, restarting, updating, deleting
 
     var label: String {
         switch self {
         case .starting: return "Starting"
         case .stopping: return "Stopping"
         case .restarting: return "Restarting"
+        case .updating: return "Updating"
         case .deleting: return "Deleting"
         }
     }
@@ -45,15 +46,19 @@ final class DevBoxApp {
     func perform(_ operation: PendingOp, for db: ManagedDB) {}
     func togglePopover(openWindow: Bool = false) {}
     func openPreferences() {}
+    func openSetup() {}
 }
 
 final class WebStateMonitor {
     struct Snapshot: Equatable {
+        var brewServices: [BrewService] = []
+        var updates: [String: String] = [:]
         let settings: WebSettings
         let status: WebServerStatus
         let sites: [Site]
         let php: [PHPVersion]
         let nginxVersion: String
+        let localServices: [LocalServices.Status]
     }
 
     static let shared = WebStateMonitor()
@@ -208,7 +213,12 @@ let status = WebServerStatus(nginxRunning: true, dnsmasqRunning: true,
                              siteCount: sites.count, resolverInstalled: true,
                              caSource: "DevBox Local CA", daemonProtocolVersion: 2)
 WebStateMonitor.shared.current = .init(settings: settings, status: status, sites: sites,
-                                       php: php, nginxVersion: "1.27.4")
+                                       php: php, nginxVersion: "1.27.4",
+                                       localServices: LocalServices.all.map { .init(service: $0, running: $0.id == "mailpit") })
+WebStateMonitor.shared.current?.brewServices = [
+    BrewService(formula: "cloudflared", running: true, startsAtLogin: true),
+]
+WebStateMonitor.shared.current?.updates = ["nginx": "1.31.11", "brew:cloudflared": "2026.12.2"]
 
 // MARK: - Main window
 
@@ -216,12 +226,12 @@ app.appearance = NSAppearance(named: .darkAqua)
 let controller = MainWindowController.shared
 controller.showWindow(nil)
 guard let window = controller.window else { fatalError("Main window did not open") }
-window.setFrame(NSRect(x: 90, y: 120, width: 1120, height: 720), display: true)
+window.setFrame(NSRect(x: 90, y: 120, width: 980, height: 680), display: true)
 window.appearance = NSAppearance(named: .darkAqua)
 
-// The sidebar starts collapsed on a fresh install; a README shot wants it open.
+// Collapsed is the default; a frame saved by an earlier run must not change the shot.
 let split: MainSplitController = property("splitController", of: controller)
-split.splitViewItems[0].isCollapsed = false
+split.splitViewItems[0].isCollapsed = true
 window.contentView?.layoutSubtreeIfNeeded()
 
 let container: ContentContainerController = property("container", of: controller)
@@ -238,8 +248,92 @@ window.contentView?.layoutSubtreeIfNeeded()
 expect(labels(in: container.sites.view).contains("acme-api"), "sites list renders the fixture sites")
 let sitesShot = try capture(window, "sites-dark")
 
+controller.showServicesPage(nil)
+container.services.reload()
+window.contentView?.layoutSubtreeIfNeeded()
+expect(labels(in: container.services.view).contains("Mailpit"), "added services are listed")
+let servicesShot = try capture(window, "services-dark")
+
+expect(labels(in: container.services.view).contains("cloudflared"), "other Homebrew services are listed")
+
+func versions(_ list: [String], current: String?) -> [RuntimeTool.Version] {
+    list.map { .init(id: $0, label: $0, path: "/tmp/\($0)", isDefault: $0 == current) }
+}
+RuntimesTabController.load = {
+    [
+        RuntimeTool(key: "php", name: "PHP", manager: .php, versions: versions(["8.4", "8.3", "8.2"], current: "8.4")),
+        RuntimeTool(key: "composer", name: "Composer", manager: .composer, versions: [
+            .init(id: "composer", label: "DevBox", path: "/tmp/composer", isDefault: true),
+        ]),
+        RuntimeTool(key: "bun", name: "Bun", manager: .mise, versions: versions(["1.3.9"], current: "1.3.9"), requested: "latest"),
+        RuntimeTool(key: "node", name: "Node.js", manager: .mise,
+                    versions: versions(["26.15.1", "24.24.0", "22.20.0"], current: "24.24.0"), requested: "24"),
+        RuntimeTool(key: "python", name: "Python", manager: .mise, versions: versions(["3.12.12"], current: "3.12.12"),
+                    requested: "3.12"),
+        RuntimeTool(key: "openjdk@17", name: "Java (OpenJDK) 17", manager: .formula("openjdk@17"),
+                    versions: versions(["17.0.16"], current: "17.0.16")),
+        RuntimeTool(key: "mysql", name: "MySQL", manager: .engine(.mysql), versions: versions(["9.5.0", "8.4.2"], current: nil)),
+    ]
+}
+RuntimesTabController.loadUpdates = { _ in ["mise:node": "24.25.0", "brew:openjdk@17": "17.0.17"] }
+func updateButtons(in root: NSView) -> [NSButton] {
+    descendants(NSButton.self, in: root).filter { $0.title == "Update" && !$0.isHidden }
+}
+expect(updateButtons(in: container.services.view).count == 2, "only services with a newer version offer an update")
+controller.showRuntimesPage(nil)
+pump(0.8)
+window.contentView?.layoutSubtreeIfNeeded()
+let runtimeRows = descendants(RuntimeRowView.self, in: container.runtimes.view)
+expect(runtimeRows.count == 7, "every runtime has a row")
+expect(labels(in: container.runtimes.view).contains("24.25.0 available · mise · also 26.15.1, 22.20.0"), "other installed versions are named")
+expect(descendants(NSPopUpButton.self, in: container.runtimes.view)
+    .contains { !$0.isHidden && $0.accessibilityLabel() == "Default Node.js version" && $0.titleOfSelectedItem == "24.24.0" },
+       "the default version is selected")
+expect(updateButtons(in: container.runtimes.view).count == 2, "only runtimes with a newer version offer an update")
+let runtimesShot = try capture(window, "runtimes-dark")
+
+RuntimeVersionSheet.loadVersions = { _ in
+    .success([.init("27.1.0"), .init("26.15.1", note: "LTS Lithium"), .init("26.15.0", note: "LTS Lithium"),
+              .init("24.24.0", note: "LTS Krypton"), .init("24.23.0", note: "LTS Krypton"), .init("22.20.0", note: "LTS Jod")])
+}
+let nodeRow = runtimeRows.first { labels(in: $0).contains("Node.js") }!
+descendants(NSButton.self, in: nodeRow).first { $0.toolTip == "Install another version" }!.performClick(nil)
+pump(0.8)
+guard let picker = window.attachedSheet, let pickerView = picker.contentView else { fatalError("Version picker did not open") }
+let pickerTable = descendants(NSTableView.self, in: pickerView)[0]
+for _ in 0..<50 where pickerTable.selectedRow < 0 { pump(0.1) }
+expect(pickerTable.numberOfRows == 6, "available versions are listed")
+expect(pickerTable.selectedRow == 2,
+       "the newest LTS that is not installed is preselected (row \(pickerTable.selectedRow) in \(labels(in: pickerView).first ?? "no title"))")
+expect(pickerTable.enclosingScrollView!.frame.height > 200, "the version list is visible")
+let pickerShot = try capture(picker, "runtime-versions-dark")
+window.endSheet(picker)
+pump(0.5)
+descendants(NSButton.self, in: window.contentView!).first { $0.title == "Add Runtime" }?.performClick(nil)
+pump(0.8)
+guard let adder = window.attachedSheet, let adderView = adder.contentView else { fatalError("Add Runtime did not open") }
+expect(descendants(NSPopUpButton.self, in: adderView).contains { !$0.isHidden && $0.itemTitles.contains("Python") },
+       "a new runtime can be chosen")
+if ProcessInfo.processInfo.environment["DEVBOX_SCREENSHOT_EXTRA"] != nil { _ = try capture(adder, "add-runtime-dark") }
+window.endSheet(adder)
+pump(0.5)
+controller.showServicesPage(nil)
+
+AddServiceSheet.loadState = {
+    .init(installed: ["postgresql": ["17.2", "16.4"], "mysql": ["8.4.1"], "php": ["8.4", "8.3", "8.2"], "mailpit": []],
+          homebrew: true)
+}
+controller.addService(nil)
+pump(0.8)
+guard let sheet = window.attachedSheet, let sheetView = sheet.contentView else { fatalError("Add Service did not open") }
+let actions = descendants(NSButton.self, in: sheetView)
+expect(actions.contains { $0.accessibilityLabel() == "Install Redis" && $0.isEnabled }, "a missing service can be installed")
+expect(actions.contains { $0.accessibilityLabel() == "Add Another MySQL" && $0.isEnabled }, "a second database can be added")
+expect(actions.contains { $0.accessibilityLabel() == "Installed Mailpit" && !$0.isEnabled }, "an added service is marked")
+let addServiceShot = try capture(sheet, "add-service-dark")
+
 print("Screenshots written to \(output.path)")
-for url in [databasesShot, sitesShot] {
+for url in [databasesShot, sitesShot, servicesShot, runtimesShot, pickerShot, addServiceShot] {
     let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? Int ?? 0
     print("  \(url.lastPathComponent)  \(size / 1024) KB")
 }

@@ -74,10 +74,10 @@ enum WebUIAction {
     }
 
     static func saveSiteSettings(_ updated: WebSettings, previous: WebSettings) -> OperationResult {
-        guard updated.save() else { return .failure("Couldn't save site settings.") }
+        guard updated.save(replacing: previous) else { return .failure("Couldn't save site settings.") }
         let result = WebServer.reload(updated)
         guard result.ok else {
-            guard WebSettings.load() == updated, previous.save(), WebServer.reload(previous).ok else {
+            guard previous.save(replacing: updated), WebServer.reload(previous).ok else {
                 return .failure("\(result.message) Could not fully restore the previous settings.")
             }
             return .failure("\(result.message) Previous settings restored.")
@@ -105,10 +105,10 @@ enum WebUIAction {
 final class SitesTabController: NSViewController, PageAccessoryProviding {
     private let tunnelController: QuickTunnelController
     private var tableView: DatabaseTableView!
-    private lazy var parkButton = DS.textButton("Add…", symbol: "folder.badge.plus", target: self, action: #selector(parkMenuClicked))
+    private lazy var parkButton = DS.pageActionButton("Add Site", target: self, action: #selector(parkMenuClicked))
     private lazy var tunnelLauncher = DS.textButton("Public Tunnel", symbol: "globe", target: self, action: #selector(showTunnel))
     private let tunnelPopover = NSPopover()
-    var filters: [NSView] { [filterSegment] }
+    var filters: [NSView] { [filterTabs] }
     var accessoryViews: [NSView] { [tunnelLauncher, parkButton] }
     private var emptyState: EmptyStateView!
     private var siteListBox: GroupedListBox!
@@ -116,7 +116,8 @@ final class SitesTabController: NSViewController, PageAccessoryProviding {
     private var projectDetails: ProjectDetailWindowController?
     var onResultCount: ((Int, Int) -> Void)?
     var onClearSearch: (() -> Void)?
-    private var filterSegment: NSSegmentedControl!
+    private lazy var filterTabs = PageTabBar(titles: ["All", "HTTPS", "HTTP"], style: .filter,
+                                             target: self, action: #selector(filterChanged(_:)))
     private let tunnelSite = NSPopUpButton()
     private let tunnelButton = NSButton(title: "Start", target: nil, action: nil)
     private let tunnelCopy = NSButton(title: "Copy URL", target: nil, action: nil)
@@ -145,16 +146,8 @@ final class SitesTabController: NSViewController, PageAccessoryProviding {
     override func loadView() {
         let content = NSView(frame: NSRect(x: 0, y: 0, width: 720, height: 500))
 
-        filterSegment = NSSegmentedControl(
-            labels: ["All", "HTTPS", "HTTP"],
-            trackingMode: .selectOne,
-            target: self,
-            action: #selector(filterSegmentChanged)
-        )
-        filterSegment.selectedSegment = 0
-        filterSegment.segmentStyle = .rounded
-        filterSegment.controlSize = .regular
-        filterSegment.setAccessibilityLabel("Site security")
+        filterTabs.select(0)
+        filterTabs.setAccessibilityLabel("Site security")
         parkButton.toolTip = "Add a folder or project, or manage parked folders"
         configureTunnelPopover()
 
@@ -228,11 +221,16 @@ final class SitesTabController: NSViewController, PageAccessoryProviding {
         tunnelChanged()
         emptyState.configure(
             symbol: "globe",
-            title: "No sites configured",
-            detail: "Park a folder — every subproject is instantly served at <name>.\(settings.tld).",
+            title: "No sites yet",
+            detail: "Choose your projects folder. Every project inside opens at <name>.\(settings.tld).",
             actionTitle: "Park Folder…",
             action: { [weak self] in self?.parkClicked() }
         )
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        tableView.sizeLastColumnToFit()
     }
 
     func setFilterText(_ text: String) {
@@ -245,8 +243,9 @@ final class SitesTabController: NSViewController, PageAccessoryProviding {
         applyFilters(resetScroll: true)
     }
 
-    @objc private func filterSegmentChanged() {
-        secureFilterIndex = filterSegment.selectedSegment
+    @objc private func filterChanged(_ sender: NSButton) {
+        filterTabs.select(sender.tag)
+        secureFilterIndex = sender.tag
         applyFilters(resetScroll: true)
     }
 
@@ -292,7 +291,7 @@ final class SitesTabController: NSViewController, PageAccessoryProviding {
         guard displayedSites.isEmpty else { return }
         if sites.isEmpty {
             emptyState.configure(symbol: "globe", title: "No sites yet",
-                                 detail: "Park a folder — every subproject is instantly served at <name>.\(settings.tld).",
+                                 detail: "Choose your projects folder. Every project inside opens at <name>.\(settings.tld).",
                                  actionTitle: "Park Folder…", action: { [weak self] in self?.parkClicked() })
         } else {
             emptyState.configure(symbol: "magnifyingglass", title: "No matching sites",
@@ -300,7 +299,7 @@ final class SitesTabController: NSViewController, PageAccessoryProviding {
                                  actionTitle: "Show All", action: { [weak self] in
                                      guard let self else { return }
                                      self.filterQuery = ""
-                                     self.filterSegment.selectedSegment = 0
+                                     self.filterTabs.select(0)
                                      self.secureFilterIndex = 0
                                      self.onClearSearch?()
                                      self.applyFilters(resetScroll: true)
@@ -346,8 +345,7 @@ final class SitesTabController: NSViewController, PageAccessoryProviding {
         applyFilters(refreshRows: refreshRows)
 
         let secured = sites.filter(\.secured).count
-        filterSegment.setToolTip("\(sites.count) sites · \(secured) HTTPS · .\(settings.tld)", forSegment: 0)
-        onSummaryUpdate?("\(sites.count) sites · \(secured) HTTPS", secured > 0)
+        onSummaryUpdate?(sites.isEmpty ? "" : "\(sites.count) sites · \(secured) HTTPS", secured > 0)
     }
 
     private func configureTunnelPopover() {
@@ -449,7 +447,8 @@ final class SitesTabController: NSViewController, PageAccessoryProviding {
     func toggleSecure(site: Site) {
         let on = !site.secured
         WebUIAction.run({
-            var updated = WebSettings.load()
+            let previous = WebSettings.load()
+            var updated = previous
             let result = SiteManager.secure(name: site.name, on: on, settings: &updated)
             guard result.ok else { return result }
             if on {
@@ -459,7 +458,7 @@ final class SitesTabController: NSViewController, PageAccessoryProviding {
             } else {
                 ViteSupport.unpublish(host: site.host)
             }
-            guard updated.save() else { return .failure("Couldn't save HTTPS settings") }
+            guard updated.save(replacing: previous) else { return .failure("Couldn't save HTTPS settings") }
             return WebServer.reload(updated)
         }, onFinish: { result in
             if result.ok { ToastHUD.show(message: on ? "HTTPS enabled" : "HTTPS disabled", in: self.view) }
@@ -470,10 +469,11 @@ final class SitesTabController: NSViewController, PageAccessoryProviding {
 
     func changePHP(site: Site, version: String?) {
         WebUIAction.run({
-            var updated = WebSettings.load()
+            let previous = WebSettings.load()
+            var updated = previous
             let result = SiteManager.pin(name: site.name, php: version, settings: &updated)
             guard result.ok else { return result }
-            guard updated.save() else { return .failure("Couldn't save the site's PHP version") }
+            guard updated.save(replacing: previous) else { return .failure("Couldn't save the site's PHP version") }
             PHPManager.syncCLILinks(settings: updated) // terminal php follows pins/links
             return WebServer.reload(updated)
         }, onFinish: { result in
@@ -792,8 +792,6 @@ extension SitesTabController: NSTableViewDataSource, NSTableViewDelegate {
             view.onSecureToggle = { [weak self] site in self?.toggleSecure(site: site) }
             view.onPHPChange = { [weak self] site, version in self?.changePHP(site: site, version: version) }
             view.onOpen = { [weak self] site in self?.openSite(site) }
-            view.onReveal = { site in NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: site.path) }
-            view.onDetails = { [weak self] site in self?.showDetails(for: site) }
             view.onNodeToggle = { [weak self] site in self?.toggleNode(site) }
             view.onMore = { [weak self] site, anchor in self?.popMoreMenu(for: site, from: anchor) }
             return view
@@ -813,14 +811,12 @@ final class SiteRowView: NSTableCellView {
     var onSecureToggle: ((Site) -> Void)?
     var onPHPChange: ((Site, String?) -> Void)?
     var onOpen: ((Site) -> Void)?
-    var onReveal: ((Site) -> Void)?
-    var onDetails: ((Site) -> Void)?
     var onMore: ((Site, NSView) -> Void)?
     var onNodeToggle: ((Site) -> Void)?
 
     private(set) var site: Site?
     private let card = ListRowBackground()
-    private let chip = ChipIconView(side: 24)
+    private let chip = ChipIconView(side: 32, tile: true)
     private let nameLabel = NSTextField(labelWithString: "")
     private let frameworkTag = TextChipView()
     private let urlLabel = NSTextField(labelWithString: "")
@@ -828,8 +824,6 @@ final class SiteRowView: NSTableCellView {
     private let nodeButton = NSButton()
     private let secureButton = NSButton()
     private let openButton = DSIconButton()
-    private let revealButton = DSIconButton()
-    private let detailsButton = DSIconButton()
     private let moreButton = DSIconButton()
 
     override init(frame frameRect: NSRect) {
@@ -838,7 +832,7 @@ final class SiteRowView: NSTableCellView {
         card.translatesAutoresizingMaskIntoConstraints = false
         addSubview(card)
 
-        for subview: NSView in [chip, nameLabel, frameworkTag, urlLabel, phpPopup, nodeButton, secureButton, openButton, revealButton, detailsButton, moreButton] {
+        for subview: NSView in [chip, nameLabel, frameworkTag, urlLabel, phpPopup, nodeButton, secureButton, openButton, moreButton] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             card.addSubview(subview)
         }
@@ -870,18 +864,10 @@ final class SiteRowView: NSTableCellView {
         secureButton.action = #selector(secureClicked)
 
         openButton.setSymbol("arrow.up.right", description: "Open in browser", weight: .regular)
-        revealButton.setSymbol("folder", description: "Reveal in Finder", weight: .regular)
-        detailsButton.setSymbol("info.circle", description: "Project details", weight: .regular)
         moreButton.setSymbol("ellipsis", description: "More actions")
         openButton.target = self
         openButton.action = #selector(openClicked)
         openButton.toolTip = "Open in browser"
-        revealButton.target = self
-        revealButton.action = #selector(revealClicked)
-        revealButton.toolTip = "Reveal in Finder"
-        detailsButton.target = self
-        detailsButton.action = #selector(detailsClicked)
-        detailsButton.toolTip = "Project details"
         moreButton.target = self
         moreButton.action = #selector(moreClicked)
         moreButton.toolTip = "More actions"
@@ -910,13 +896,7 @@ final class SiteRowView: NSTableCellView {
             moreButton.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -DS.gapSm),
             moreButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
 
-            detailsButton.trailingAnchor.constraint(equalTo: moreButton.leadingAnchor, constant: -DS.gapXs),
-            detailsButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-
-            revealButton.trailingAnchor.constraint(equalTo: detailsButton.leadingAnchor, constant: -DS.gapXs),
-            revealButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-
-            openButton.trailingAnchor.constraint(equalTo: revealButton.leadingAnchor, constant: -DS.gapXs),
+            openButton.trailingAnchor.constraint(equalTo: moreButton.leadingAnchor, constant: -DS.gapXs),
             openButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
 
             secureButton.trailingAnchor.constraint(equalTo: openButton.leadingAnchor, constant: -8),
@@ -926,7 +906,7 @@ final class SiteRowView: NSTableCellView {
 
             phpPopup.trailingAnchor.constraint(equalTo: secureButton.leadingAnchor, constant: -8),
             phpPopup.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-            phpPopup.widthAnchor.constraint(equalToConstant: 96),
+            phpPopup.widthAnchor.constraint(equalToConstant: 84),
             nodeButton.leadingAnchor.constraint(equalTo: phpPopup.leadingAnchor),
             nodeButton.trailingAnchor.constraint(equalTo: phpPopup.trailingAnchor),
             nodeButton.centerYAnchor.constraint(equalTo: phpPopup.centerYAnchor),
@@ -939,17 +919,8 @@ final class SiteRowView: NSTableCellView {
         let defaultPHP = settings.defaultPHP
         let pinnedPHP = settings.phpPins[site.name]
         self.site = site
-        let tintColor: NSColor = site.secured
-            ? NSColor(calibratedRed: 0.18, green: 0.72, blue: 0.45, alpha: 1.0)
-            : NSColor(calibratedRed: 0.20, green: 0.55, blue: 0.85, alpha: 1.0)
-
-        chip.configure(
-            symbol: site.secured ? "lock.shield.fill" : "globe",
-            tint: tintColor,
-            chip: nil
-        )
+        chip.configure(monogram: site.name)
         nameLabel.stringValue = site.name
-        detailsButton.setAccessibilityLabel("Project details for \(site.name)")
         urlLabel.stringValue = LaravelEnvironment.siteURL(site: site, settings: settings)
         frameworkTag.configure(text: site.framework.displayName, color: .secondaryLabelColor)
 
@@ -1008,16 +979,6 @@ final class SiteRowView: NSTableCellView {
         onOpen?(site)
     }
 
-    @objc private func revealClicked() {
-        guard let site else { return }
-        onReveal?(site)
-    }
-
-    @objc private func detailsClicked() {
-        guard let site else { return }
-        onDetails?(site)
-    }
-
     @objc private func moreClicked() {
         guard let site else { return }
         onMore?(site, moreButton)
@@ -1045,10 +1006,10 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
     private var shownIDs: [AnyHashable] = []
     var onResultCount: ((Int, Int) -> Void)?
     private lazy var installDaemonBtn = DS.textButton("Install Helper…", symbol: "shield", target: self, action: #selector(installClicked))
-    private lazy var installPHPBtn = DS.textButton("Install PHP…", symbol: "plus", target: self, action: #selector(installPHPClicked))
+    private lazy var addServiceBtn = DS.pageActionButton("Add Service", target: self, action: #selector(addServiceClicked))
     private lazy var webSettingsButton = DS.textButton("Web Settings…", symbol: "slider.horizontal.3", target: self, action: #selector(editWebSettings))
     var filters: [NSView] { [webSettingsButton] }
-    var accessoryViews: [NSView] { [installDaemonBtn, installPHPBtn] }
+    var accessoryViews: [NSView] { [installDaemonBtn, addServiceBtn] }
 
     private var lastRowSig: [String] = []
     struct Row {
@@ -1056,11 +1017,25 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
         let detail: String
         let running: Bool
         let kind: Kind
+        var pending: PendingOp?
+        /// The newer version, when there is one.
+        var update: String?
 
-        enum Kind { case nginx, dnsmasq, php(String, String) }
+        enum Kind { case nginx, dnsmasq, php(String, String), local(LocalService), brew(BrewService) }
+
+        var updateKey: String {
+            switch kind {
+            case .nginx: return "nginx"
+            case .dnsmasq: return "dnsmasq"
+            case .php(let version, _): return "php:\(version)"
+            case .local(let service): return "local:\(service.id)"
+            case .brew(let service): return "brew:\(service.formula)"
+            }
+        }
     }
 
     private var rows: [Row] = []
+    private var pending: [String: PendingOp] = [:]
     private var displayedRows: [Row] = []
     private var filterQuery: String = ""
     private var settings = WebSettings.load()
@@ -1127,21 +1102,26 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
         view = content
     }
 
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        tableView.sizeLastColumnToFit()
+    }
+
     func setFilterText(_ text: String) {
         filterQuery = text.lowercased()
         applyFilters()
     }
 
     private func applyFilters() {
-        if filterQuery.isEmpty {
-            displayedRows = rows
-        } else {
-            displayedRows = rows.filter {
-                $0.name.lowercased().contains(filterQuery) || $0.detail.lowercased().contains(filterQuery)
-            }
+        displayedRows = rows.filter {
+            filterQuery.isEmpty || $0.name.lowercased().contains(filterQuery) || $0.detail.lowercased().contains(filterQuery)
+        }.map {
+            var row = $0
+            row.pending = pending[row.name]
+            return row
         }
         let newIDs = displayedRows.map { AnyHashable($0.name) }
-        let sig = displayedRows.map { "\($0.name)|\($0.detail)|\($0.running)" }
+        let sig = displayedRows.map { "\($0.name)|\($0.detail)|\($0.running)|\($0.pending?.rawValue ?? "")|\($0.update ?? "")" }
         if newIDs != shownIDs || sig != lastRowSig || shownIDs.isEmpty {
             DS.updateTable(tableView, from: shownIDs, to: newIDs)
         }
@@ -1161,6 +1141,7 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
     }
 
     func reload() {
+        UpdateMonitor.shared.checkIfDue()
         WebStateMonitor.shared.refresh(force: true)
         applyWebSnapshot()
     }
@@ -1171,14 +1152,15 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
         let status = snapshot.status
         let nginxVersion = snapshot.nginxVersion
         updateHelperButton(compatible: status.daemonCompatible, installed: status.daemonInstalled)
+        let helperNote = "Needs the DevBox helper"
         var fresh: [Row] = [
             Row(name: "Web server",
-                detail: "nginx\(nginxVersion == "-" ? "" : " " + nginxVersion) · HTTP \(settings.httpPort) · HTTPS \(settings.httpsPort)",
+                detail: !status.daemonInstalled ? helperNote : "nginx\(nginxVersion == "-" ? "" : " " + nginxVersion) · HTTP \(settings.httpPort) · HTTPS \(settings.httpsPort)",
                 running: status.nginxRunning, kind: .nginx),
-            Row(name: "dnsmasq",
-                detail: DNSConfig.resolverInstalled(tld: settings.tld)
-                    ? "*.\(settings.tld) → \(settings.loopback)"
-                    : "resolver /etc/resolver/\(settings.tld) missing",
+            Row(name: "Local DNS",
+                detail: !status.daemonInstalled ? helperNote : status.resolverInstalled
+                    ? "dnsmasq · *.\(settings.tld) → \(settings.loopback)"
+                    : "Not set up for .\(settings.tld). Run Repair Setup in Settings.",
                 running: status.dnsmasqRunning, kind: .dnsmasq),
         ]
         let php = snapshot.php
@@ -1197,11 +1179,26 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
                 running: status.phpRunning[version.version] == true,
                 kind: .php(version.version, version.source.rawValue)))
         }
-        rows = fresh
+        for status in snapshot.localServices {
+            fresh.append(Row(name: status.service.name,
+                             detail: "\(status.service.endpoint) · \(status.service.summary)",
+                             running: status.running, kind: .local(status.service)))
+        }
+        for service in snapshot.brewServices {
+            fresh.append(Row(name: service.formula,
+                             detail: "Homebrew service\(service.startsAtLogin ? " · starts at login" : "")",
+                             running: service.running, kind: .brew(service)))
+        }
+        rows = fresh.map {
+            var row = $0
+            row.update = snapshot.updates[$0.updateKey]
+            return row
+        }
         applyFilters()
 
         let runningCount = rows.filter(\.running).count
-        onSummaryUpdate?("\(runningCount) of \(rows.count) services running", runningCount > 0)
+        let updates = UpdateMonitor.summary(rows.filter { $0.update != nil }.count)
+        onSummaryUpdate?("\(runningCount) of \(rows.count) services running\(updates)", runningCount > 0)
     }
 
     private func updateHelperButton(compatible: Bool, installed: Bool) {
@@ -1211,8 +1208,23 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
 
     // MARK: Actions
 
+    private func perform(_ operation: PendingOp, on entry: Row, failure: String, announce: Bool = false,
+                         _ work: @escaping () -> OperationResult) {
+        guard pending[entry.name] == nil else { return }
+        pending[entry.name] = operation
+        applyFilters()
+        WebUIAction.run(work, onFinish: { [weak self] result in
+            self?.pending[entry.name] = nil
+            self?.applyFilters()
+            if !result.ok { WebUIAction.alert(failure, result.message) }
+            else if announce, let self, self.view.window != nil { ToastHUD.show(message: result.message, in: self.view) }
+            self?.reload()
+        })
+    }
+
     func performToggle(for entry: Row) {
-        WebUIAction.run({
+        perform(entry.running ? .stopping : .starting, on: entry,
+                failure: "Couldn’t \(entry.running ? "stop" : "start") \(entry.name)") {
             let settings = WebSettings.load()
             switch entry.kind {
             case .nginx:
@@ -1232,15 +1244,28 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
                     return .failure("PHP \(version) is no longer installed")
                 }
                 return PHPManager.isRunning(php) ? PHPManager.stop(php) : PHPManager.start(php)
+            case .local(let service):
+                return LocalServices.isRunning(service) ? LocalServices.stop(service) : LocalServices.start(service)
+            case .brew(let service):
+                return BrewServices.set(service.formula, running: !service.running)
             }
-        }, onFinish: { [weak self] result in
-            if !result.ok { WebUIAction.alert("Operation failed", result.message) }
-            self?.reload()
-        })
+        }
+    }
+
+    func performUpdate(for entry: Row) {
+        perform(.updating, on: entry, failure: "Couldn’t update \(entry.name)", announce: true) {
+            switch entry.kind {
+            case .nginx: return NginxManager.update(settings: WebSettings.load())
+            case .dnsmasq: return .failure("Local DNS is updated with DevBox")
+            case .php(let version, _): return PHPInstaller.update(version)
+            case .local(let service): return LocalServices.update(service)
+            case .brew(let service): return BrewServices.update(service.formula)
+            }
+        }
     }
 
     func performRestart(for entry: Row) {
-        WebUIAction.run({
+        perform(.restarting, on: entry, failure: "Couldn’t restart \(entry.name)") {
             let settings = WebSettings.load()
             switch entry.kind {
             case .nginx:
@@ -1258,11 +1283,16 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
                 let stopped = PHPManager.stop(php)
                 guard stopped.ok else { return stopped }
                 return PHPManager.start(php)
+            case .local(let service):
+                let stopped = LocalServices.stop(service)
+                guard stopped.ok else { return stopped }
+                return LocalServices.start(service)
+            case .brew(let service):
+                let stopped = BrewServices.set(service.formula, running: false)
+                guard stopped.ok else { return stopped }
+                return BrewServices.set(service.formula, running: true)
             }
-        }, onFinish: { [weak self] result in
-            if !result.ok { WebUIAction.alert("Restart failed", result.message) }
-            self?.reload()
-        })
+        }
     }
 
     @objc private func editWebSettings() {
@@ -1323,37 +1353,11 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
         }
     }
 
-    @objc private func installClicked() {
-        let command = DaemonClient.installCommand()
-        WebUIAction.copy(command)
-        WebUIAction.alert(
-            "Privileged Daemon Helper",
-            """
-            nginx needs root to bind ports \(settings.httpPort)/\(settings.httpsPort). \
-            Run this command once in Terminal (already copied):
+    @objc private func installClicked() { DevBoxApp.shared.openSetup() }
 
-            \(command)
-            """
-        )
-    }
-
-    @objc private func installPHPClicked() {
-        let alert = NSAlert()
-        alert.messageText = "Install PHP Version"
-        alert.informativeText = "Downloads via Homebrew (shivammathur/php). Enter version (e.g. 8.3):"
-        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
-        input.placeholderString = "8.3"
-        alert.accessoryView = input
-        alert.addButton(withTitle: "Install")
-        alert.addButton(withTitle: "Cancel")
-        NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let version = input.stringValue.trimmingCharacters(in: .whitespaces)
-        guard !version.isEmpty else { return }
-        WebUIAction.run({ PHPInstaller.install(version) }, onFinish: { [weak self] result in
-            WebUIAction.alert(result.ok ? "PHP \(version) installed" : "Install failed", result.message)
-            self?.reload()
-        })
+    @objc private func addServiceClicked() {
+        guard let window = view.window else { return }
+        AddServiceSheet.present(on: window)
     }
 
     func popMoreMenu(for entry: Row, from anchor: NSView) {
@@ -1367,29 +1371,103 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
             item.target = self
             item.image = DS.menuIcon(symbol)
             item.representedObject = representedObject
+            item.isEnabled = entry.pending == nil
             menu.addItem(item)
         }
 
+        menu.autoenablesItems = false
         add(entry.running ? "Stop" : "Start", symbol: entry.running ? "stop" : "play",
             action: #selector(menuServiceToggle(_:)), representedObject: entry)
-        add("Restart", symbol: "arrow.clockwise", action: #selector(menuServiceRestart(_:)), representedObject: entry)
+        if entry.running {
+            add("Restart", symbol: "arrow.clockwise", action: #selector(menuServiceRestart(_:)), representedObject: entry)
+        }
 
         switch entry.kind {
         case .nginx:
             menu.addItem(.separator())
             add("Web Settings…", symbol: "gearshape", action: #selector(editWebSettings))
             add("Edit nginx.conf Overrides", symbol: "slider.horizontal.3", action: #selector(menuEditNginx))
-            add("Update nginx (brew)", symbol: "arrow.down.circle", action: #selector(menuUpdateNginx))
+            add("Update nginx (brew)", symbol: "arrow.down.circle", action: #selector(menuUpdateService(_:)), representedObject: entry)
         case .dnsmasq:
             break
         case .php(let version, _):
             menu.addItem(.separator())
             add("Worker Metrics (FastCGI)", symbol: "chart.bar", action: #selector(menuPhpStatus(_:)), representedObject: version)
             add("Edit php.ini", symbol: "doc.text", action: #selector(menuEditPhpIni(_:)), representedObject: version)
-            add("Update PHP \(version) (brew)", symbol: "arrow.down.circle", action: #selector(menuUpdatePhp(_:)),
-                representedObject: version)
+            add("Update PHP \(version) (brew)", symbol: "arrow.down.circle", action: #selector(menuUpdateService(_:)),
+                representedObject: entry)
+        case .local(let service):
+            menu.addItem(.separator())
+            if service.webURL != nil {
+                add("Open in Browser", symbol: "safari", action: #selector(menuOpenLocalService(_:)), representedObject: service)
+            }
+            add("Copy Laravel .env Settings", symbol: "doc.on.doc", action: #selector(menuCopyEnvironment(_:)), representedObject: service)
+            add("Open Log", symbol: "doc.text", action: #selector(menuOpenLocalServiceLog(_:)), representedObject: service)
+            add("Update \(service.name) (brew)", symbol: "arrow.down.circle", action: #selector(menuUpdateService(_:)),
+                representedObject: entry)
+            menu.addItem(.separator())
+            add("Remove \(service.name)…", symbol: "trash", action: #selector(menuRemoveLocalService(_:)), representedObject: service)
+        case .brew(let service):
+            add("Start at Login", symbol: "power", action: #selector(menuBrewLogin(_:)), representedObject: entry)
+            menu.items.last?.state = service.startsAtLogin ? .on : .off
+            menu.addItem(.separator())
+            add("Update \(service.formula) (brew)", symbol: "arrow.down.circle", action: #selector(menuUpdateService(_:)),
+                representedObject: entry)
+            add("Uninstall \(service.formula)…", symbol: "trash", action: #selector(menuUninstallBrew(_:)), representedObject: entry)
         }
         return menu
+    }
+
+    @objc private func menuBrewLogin(_ sender: NSMenuItem) {
+        guard let entry = sender.representedObject as? Row, case .brew(let service) = entry.kind else { return }
+        perform(service.running ? .restarting : .starting, on: entry, failure: "Couldn’t change \(service.formula)") {
+            BrewServices.setStartsAtLogin(service.formula, !service.startsAtLogin)
+        }
+    }
+
+    @objc private func menuUninstallBrew(_ sender: NSMenuItem) {
+        guard let entry = sender.representedObject as? Row, case .brew(let service) = entry.kind else { return }
+        let alert = NSAlert()
+        alert.messageText = "Uninstall \(service.formula)?"
+        alert.informativeText = "Homebrew stops the service and uninstalls the package. Its settings and data stay on this Mac."
+        alert.addButton(withTitle: "Uninstall")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons.first?.hasDestructiveAction = true
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        perform(.deleting, on: entry, failure: "Couldn’t uninstall \(service.formula)") {
+            BrewServices.uninstall(service.formula)
+        }
+    }
+
+    @objc private func menuOpenLocalService(_ sender: NSMenuItem) {
+        guard let service = sender.representedObject as? LocalService, let url = service.webURL else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func menuCopyEnvironment(_ sender: NSMenuItem) {
+        guard let service = sender.representedObject as? LocalService else { return }
+        WebUIAction.copy(service.environment)
+        ToastHUD.show(message: "\(service.name) settings copied", in: view)
+    }
+
+    @objc private func menuOpenLocalServiceLog(_ sender: NSMenuItem) {
+        guard let service = sender.representedObject as? LocalService else { return }
+        NSWorkspace.shared.open(service.logURL)
+    }
+
+    @objc private func menuRemoveLocalService(_ sender: NSMenuItem) {
+        guard let service = sender.representedObject as? LocalService else { return }
+        let alert = NSAlert()
+        alert.messageText = "Remove \(service.name)?"
+        alert.informativeText = "DevBox stops it and moves its data to the Trash. The Homebrew package stays installed."
+        alert.addButton(withTitle: "Remove")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons.first?.hasDestructiveAction = true
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        WebUIAction.run({ LocalServices.remove(service) }, onFinish: { [weak self] result in
+            if !result.ok { WebUIAction.alert("Couldn’t remove \(service.name)", result.message) }
+            self?.reload()
+        })
     }
 
     @objc private func menuEditNginx() {
@@ -1400,14 +1478,9 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
         }
     }
 
-    @objc private func menuUpdateNginx() {
-        WebUIAction.run({ NginxManager.update(settings: WebSettings.load()) }, onFinish: { [weak self] result in
-            DispatchQueue.main.async {
-                WebUIAction.alert(result.ok ? "nginx updated" : "Update failed", result.message)
-                guard let self else { return }
-                self.reload()
-            }
-        })
+    @objc private func menuUpdateService(_ sender: NSMenuItem) {
+        guard let entry = sender.representedObject as? Row else { return }
+        performUpdate(for: entry)
     }
 
     @objc private func menuPhpStatus(_ sender: NSMenuItem) {
@@ -1438,14 +1511,6 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
         }
     }
 
-    @objc private func menuUpdatePhp(_ sender: NSMenuItem) {
-        guard let version = sender.representedObject as? String else { return }
-        WebUIAction.run({ PHPInstaller.update(version) }, onFinish: { [weak self] result in
-            WebUIAction.alert(result.ok ? "PHP \(version) updated" : "Update failed", result.message)
-            self?.reload()
-        })
-    }
-
     private func serviceMenu(forRow row: Int) -> NSMenu? {
         guard row >= 0, row < displayedRows.count else { return nil }
         return serviceMenu(for: displayedRows[row])
@@ -1473,6 +1538,7 @@ extension ServicesTabController: NSTableViewDataSource, NSTableViewDelegate {
             view.identifier = identifier
             view.onToggle = { [weak self] entry in self?.performToggle(for: entry) }
             view.onRestart = { [weak self] entry in self?.performRestart(for: entry) }
+            view.onUpdate = { [weak self] entry in self?.performUpdate(for: entry) }
             view.onMore = { [weak self] entry, anchor in self?.popMoreMenu(for: entry, from: anchor) }
             return view
         }()
@@ -1490,17 +1556,20 @@ extension ServicesTabController: NSTableViewDataSource, NSTableViewDelegate {
 final class ServiceRowView: NSTableCellView {
     var onToggle: ((ServicesTabController.Row) -> Void)?
     var onRestart: ((ServicesTabController.Row) -> Void)?
+    var onUpdate: ((ServicesTabController.Row) -> Void)?
     var onMore: ((ServicesTabController.Row, NSView) -> Void)?
 
     private(set) var entry: ServicesTabController.Row?
     private let card = ListRowBackground()
-    private let chip = ChipIconView(side: 24)
+    private let chip = ChipIconView(side: 32, tile: true)
     private let nameLabel = NSTextField(labelWithString: "")
     private let detailLabel = NSTextField(labelWithString: "")
     private let statusPill = StatusPillView()
     private let actionButton = TrayToggle()
     private let restartButton = DSIconButton()
     private let moreButton = DSIconButton()
+    private let spinner = NSProgressIndicator()
+    private lazy var updateButton = DS.updateButton(target: self, action: #selector(updateClicked))
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1508,7 +1577,7 @@ final class ServiceRowView: NSTableCellView {
         card.translatesAutoresizingMaskIntoConstraints = false
         addSubview(card)
 
-        for subview: NSView in [chip, nameLabel, detailLabel, statusPill, actionButton, restartButton, moreButton] {
+        for subview: NSView in [chip, nameLabel, detailLabel, updateButton, statusPill, actionButton, restartButton, moreButton, spinner] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             card.addSubview(subview)
         }
@@ -1524,6 +1593,9 @@ final class ServiceRowView: NSTableCellView {
         detailLabel.usesSingleLineMode = true
         detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
         actionButton.target = self
         actionButton.action = #selector(toggleClicked)
 
@@ -1553,11 +1625,14 @@ final class ServiceRowView: NSTableCellView {
 
             nameLabel.leadingAnchor.constraint(equalTo: chip.trailingAnchor, constant: DS.gapMd),
             nameLabel.bottomAnchor.constraint(equalTo: card.centerYAnchor, constant: -1),
-            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: statusPill.leadingAnchor, constant: -10),
+            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: updateButton.leadingAnchor, constant: -10),
 
             detailLabel.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
             detailLabel.topAnchor.constraint(equalTo: card.centerYAnchor, constant: 2),
-            detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: statusPill.leadingAnchor, constant: -10),
+            detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: updateButton.leadingAnchor, constant: -10),
+
+            updateButton.trailingAnchor.constraint(equalTo: statusPill.leadingAnchor, constant: -10),
+            updateButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
 
             moreButton.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -DS.gapSm),
             moreButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
@@ -1567,10 +1642,12 @@ final class ServiceRowView: NSTableCellView {
 
             actionButton.trailingAnchor.constraint(equalTo: restartButton.leadingAnchor, constant: -10),
             actionButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+            spinner.centerXAnchor.constraint(equalTo: actionButton.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: card.centerYAnchor),
 
             statusPill.trailingAnchor.constraint(equalTo: actionButton.leadingAnchor, constant: -10),
             statusPill.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-            statusPill.widthAnchor.constraint(equalToConstant: 80),
+            statusPill.widthAnchor.constraint(equalToConstant: 92),
         ])
     }
 
@@ -1579,20 +1656,37 @@ final class ServiceRowView: NSTableCellView {
     func configure(_ entry: ServicesTabController.Row) {
         self.entry = entry
         let glyph: (symbol: String, tint: NSColor)
+        var logo: String?
         switch entry.kind {
-        case .nginx: glyph = ("globe", NSColor(calibratedRed: 0.18, green: 0.72, blue: 0.45, alpha: 1.0))
+        case .nginx:
+            logo = "nginx"
+            glyph = ("globe", NSColor(calibratedRed: 0.18, green: 0.72, blue: 0.45, alpha: 1.0))
         case .dnsmasq: glyph = ("network", NSColor(calibratedRed: 0.10, green: 0.65, blue: 0.80, alpha: 1.0))
         case .php: glyph = ("chevron.left.forwardslash.chevron.right", NSColor(calibratedRed: 0.58, green: 0.44, blue: 0.88, alpha: 1.0))
+        case .local(let service): glyph = (service.symbol, DS.muted)
+        case .brew: glyph = ("gearshape.2", DS.muted)
         }
 
-        chip.configure(symbol: glyph.symbol, tint: glyph.tint, chip: nil)
+        chip.configure(symbol: glyph.symbol, tint: glyph.tint, chip: nil, logo: logo)
         nameLabel.stringValue = entry.name
-        detailLabel.stringValue = entry.detail
+        // First, so a narrow window cuts off the description instead.
+        detailLabel.stringValue = entry.update.map { "\($0) available · \(entry.detail)" } ?? entry.detail
+        detailLabel.toolTip = detailLabel.stringValue
 
-        if entry.running {
-            statusPill.configure(color: .systemGreen, text: "running")
+        let busy = entry.pending != nil
+        updateButton.isHidden = busy || entry.update == nil
+        updateButton.toolTip = entry.update.map { "Update \(entry.name) to \($0)\(entry.running ? " and restart it" : "")" }
+        updateButton.setAccessibilityLabel(updateButton.toolTip)
+        if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        actionButton.isHidden = busy
+        restartButton.isHidden = busy || !entry.running
+        moreButton.isEnabled = !busy
+        if let pending = entry.pending {
+            statusPill.configure(color: .systemOrange, text: pending.label)
+        } else if entry.running {
+            statusPill.configure(color: .systemGreen, text: "Running")
         } else {
-            statusPill.configure(color: .tertiaryLabelColor, text: "stopped")
+            statusPill.configure(color: .tertiaryLabelColor, text: "Stopped")
         }
         actionButton.isOn = entry.running
         actionButton.toolTip = entry.running ? "Stop \(entry.name)" : "Start \(entry.name)"
@@ -1607,6 +1701,11 @@ final class ServiceRowView: NSTableCellView {
     @objc private func restartClicked() {
         guard let entry else { return }
         onRestart?(entry)
+    }
+
+    @objc private func updateClicked() {
+        guard let entry else { return }
+        onUpdate?(entry)
     }
 
     @objc private func moreClicked() {

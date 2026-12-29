@@ -119,11 +119,12 @@ public final class NodeProjectRunner {
         lock.lock()
         let managed = running.mapValues(\.route)
         lock.unlock()
-        var settings = WebSettings.load()
+        let previous = WebSettings.load()
+        var settings = previous
         let routes = settings.nodeProjects.filter { managed[$0.key] == $0.value }
         guard routes.count != settings.nodeProjects.count else { return .success("Node routes are current") }
         settings.nodeProjects = routes
-        guard settings.save() else { return .failure("Couldn't remove routes left by a previous DevBox session.") }
+        guard settings.save(replacing: previous) else { return .failure("Couldn't remove routes left by a previous DevBox session.") }
         let reload = WebServer.reload(settings)
         guard reload.ok else {
             return .failure("Couldn't reload nginx after removing old Node routes. Stop the web server and try again: \(reload.message)")
@@ -163,6 +164,7 @@ public final class NodeProjectRunner {
         let route = NodeProjectRoute(path: site.path, port: port, instance: UUID().uuidString)
         WebRuntime.ensureDirs()
         let log = WebRuntime.logDir.appendingPathComponent("node-\(site.name).log")
+        LogRotation.rotateIfNeeded(log.path)
         let result = spawn(executable: executable, arguments: arguments, directory: site.path,
                            port: port, paths: paths, log: log)
         guard case .success(let pid) = result else {
@@ -205,18 +207,18 @@ public final class NodeProjectRunner {
         }
         let previous = settings
         settings.nodeProjects[site.name] = route
-        guard settings.save() else {
+        guard settings.save(replacing: previous) else {
             terminate(name: site.name, pid: pid)
             return .failure("Couldn't save the Node.js route.")
         }
         let reload = WebServer.reload(settings)
         guard reload.ok else {
-            if WebSettings.load() == settings, previous.save() { _ = WebServer.reload(previous) }
+            if previous.save(replacing: settings) { _ = WebServer.reload(previous) }
             terminate(name: site.name, pid: pid)
             return .failure("Couldn't apply the Node.js route: \(reload.message)")
         }
         guard waitForRoute(site: site, route: route, settings: settings), isRunning(site) else {
-            if WebSettings.load() == settings, previous.save() { _ = WebServer.reload(previous) }
+            if previous.save(replacing: settings) { _ = WebServer.reload(previous) }
             terminate(name: site.name, pid: pid)
             return .failure("The project exited or the web server did not apply its route.")
         }
@@ -287,10 +289,10 @@ public final class NodeProjectRunner {
         guard settings.nodeProjects[name] == route else { return .success("Node route already removed") }
         let previous = settings
         settings.nodeProjects.removeValue(forKey: name)
-        guard settings.save() else { return .failure("Couldn't remove the Node.js route for \(name).") }
+        guard settings.save(replacing: previous) else { return .failure("Couldn't remove the Node.js route for \(name).") }
         let result = WebServer.reload(settings)
         if !result.ok {
-            if WebSettings.load() == settings, previous.save() { _ = WebServer.reload(previous) }
+            if previous.save(replacing: settings) { _ = WebServer.reload(previous) }
             return .failure("Couldn't remove the Node.js route: \(result.message)")
         }
         return .success("Removed Node.js route")
@@ -322,7 +324,7 @@ public final class NodeProjectRunner {
         var paths: [String] = []
         let pin = try? String(contentsOfFile: (projectPath as NSString).appendingPathComponent(".node-version"),
                               encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        let versions = NodeManager.installed()
+        let versions = NodeManager.usable()
         if let pin, let version = versions.first(where: { $0.version == pin }) { paths.append(version.binDir) }
         if let selected = NodeManager.defaultVersion(),
            let version = versions.first(where: { $0.version == selected }) { paths.append(version.binDir) }

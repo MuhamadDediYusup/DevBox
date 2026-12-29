@@ -141,14 +141,14 @@ public enum WebServer {
         if phpChanged && !PHPManager.installed().contains(where: { $0.version == defaultPHP }) {
             return .failure("PHP \(defaultPHP) is no longer installed.")
         }
-        guard updated.save() else { return .failure("Couldn't save web settings.") }
+        guard updated.save(replacing: previous) else { return .failure("Couldn't save web settings.") }
         var result = apply(updated)
         if result.ok && phpChanged { result = PHPManager.syncCLILinks(settings: updated) }
         if result.ok { return .success("Web settings saved · HTTP \(http) · HTTPS \(https)") }
 
         // A failed config test leaves nginx serving its previous configuration.
         // Restore the generated files as well so the next start stays consistent.
-        guard WebSettings.load() == updated, previous.save(), apply(previous).ok else {
+        guard previous.save(replacing: updated), apply(previous).ok else {
             return .failure("\(result.message) Could not fully restore the previous configuration.")
         }
         return .failure("\(result.message) Previous settings restored.")
@@ -208,11 +208,9 @@ public enum WebServer {
 
     /// Rotates oversized managed logs once per start, before any process
     /// spawns, so idle dev machines never accumulate gigabytes. `x.log` above
-    /// 5 MB becomes `x.1.log` (the previous one is replaced). The daemon's own
-    /// `devboxd.log` is excluded: launchd holds its file descriptor and follows
-    /// the rename, which would only confuse readers.
+    /// 5 MB keeps its tail in `x.log.1` and is truncated in place: php-fpm may
+    /// already be running, and after a rename it would keep filling the old file.
     static func rotateLogs() {
-        let fm = FileManager.default
         var candidates = [
             WebRuntime.logDir.appendingPathComponent("nginx-error.log"),
             WebRuntime.logDir.appendingPathComponent("nginx.log"),
@@ -220,14 +218,9 @@ public enum WebServer {
         ]
         for version in PHPManager.installed() {
             candidates.append(URL(fileURLWithPath: version.logPath))
+            candidates.append(URL(fileURLWithPath: version.slowLogPath))
         }
-        for url in candidates {
-            guard let attributes = try? fm.attributesOfItem(atPath: url.path),
-                  let size = attributes[.size] as? Int, size > 5_000_000 else { continue }
-            let rotated = url.deletingPathExtension().appendingPathExtension("1.log")
-            try? fm.removeItem(at: rotated)
-            try? fm.moveItem(at: url, to: rotated)
-        }
+        for url in candidates { LogRotation.rotateIfNeeded(url.path) }
     }
 
     public static func start(_ settings: WebSettings) -> OperationResult {

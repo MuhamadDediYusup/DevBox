@@ -8,8 +8,22 @@ public struct ServicePreferences: Codable, Equatable {
     public var phpVersions: Set<String> = []
     public var databaseIDs: Set<String> = []
     public var brewPHPVersions: Set<String> = []
+    public var localServiceIDs: Set<String> = []
 
     public init() {}
+
+    /// A key missing from an older services.json keeps its default, so adding a
+    /// preference never discards the selections already saved.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        startOnOpen = try values.decodeIfPresent(Bool.self, forKey: .startOnOpen) ?? false
+        nginx = try values.decodeIfPresent(Bool.self, forKey: .nginx) ?? false
+        dns = try values.decodeIfPresent(Bool.self, forKey: .dns) ?? false
+        phpVersions = try values.decodeIfPresent(Set<String>.self, forKey: .phpVersions) ?? []
+        databaseIDs = try values.decodeIfPresent(Set<String>.self, forKey: .databaseIDs) ?? []
+        brewPHPVersions = try values.decodeIfPresent(Set<String>.self, forKey: .brewPHPVersions) ?? []
+        localServiceIDs = try values.decodeIfPresent(Set<String>.self, forKey: .localServiceIDs) ?? []
+    }
     private static var url: URL { Store.root.appendingPathComponent("services.json") }
 
     public static func load() -> ServicePreferences {

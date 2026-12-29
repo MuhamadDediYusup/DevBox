@@ -67,7 +67,7 @@ private func settingsIcon(_ symbol: String) -> NSView {
 }
 
 final class StartupSettingsController: NSViewController {
-    private enum SelectionKind { case php, database }
+    private enum SelectionKind { case php, database, local }
     private struct StartupSelection {
         let id: String
         let button: TrayToggle
@@ -86,11 +86,6 @@ final class StartupSettingsController: NSViewController {
     private let status = InlineStatusView()
     private let contentArea = NSView()
     private var panes: [NSView] = []
-    private let packages = NSComboBox()
-    private let phpDefault = NSPopUpButton()
-    private let nginxDefault = NSPopUpButton()
-    private var nginxPaths: [String] = []
-    private let nodeVersion = NSTextField()
     private var busy = false
     private var refreshing = false
     private var changingLogin = false
@@ -104,15 +99,13 @@ final class StartupSettingsController: NSViewController {
     private lazy var recommendedButton = button("Use Recommended", #selector(useRecommendedStartup))
     private lazy var clearButton = button("Clear", #selector(clearStartupSelection))
 
+    private lazy var navigation = PageTabBar(titles: ["General", "Startup"], style: .filter,
+                                             target: self, action: #selector(sectionChanged(_:)))
+
     override func loadView() {
         let root = NSView()
-        panes = [generalView(), startupView(), runtimeView()]
+        panes = [generalView(), startupView()]
 
-        let navigation = NSSegmentedControl(labels: ["General", "Startup", "Runtimes"],
-                                             trackingMode: .selectOne, target: self,
-                                             action: #selector(sectionChanged(_:)))
-        navigation.segmentStyle = .rounded
-        navigation.selectedSegment = 0
         navigation.setAccessibilityLabel("Settings section")
 
         status.heightAnchor.constraint(equalToConstant: 22).isActive = true
@@ -134,21 +127,23 @@ final class StartupSettingsController: NSViewController {
 
             contentArea.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             contentArea.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            contentArea.topAnchor.constraint(equalTo: header.bottomAnchor, constant: DS.gapSm),
+            contentArea.topAnchor.constraint(equalTo: header.bottomAnchor, constant: DS.gapLg),
             contentArea.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
         view = root
         select(0)
     }
 
-    @objc private func sectionChanged(_ sender: NSSegmentedControl) {
-        select(sender.selectedSegment)
+    @objc private func sectionChanged(_ sender: NSButton) {
+        select(sender.tag)
     }
 
     private func select(_ index: Int) {
         guard panes.indices.contains(index) else { return }
         let pane = panes[index]
+        navigation.select(index)
         guard pane.superview !== contentArea else { return }
+        let previous = panes.firstIndex { $0.superview === contentArea } ?? index
         contentArea.subviews.forEach { $0.removeFromSuperview() }
         pane.translatesAutoresizingMaskIntoConstraints = false
         contentArea.addSubview(pane)
@@ -158,13 +153,13 @@ final class StartupSettingsController: NSViewController {
             pane.topAnchor.constraint(equalTo: contentArea.topAnchor),
             pane.bottomAnchor.constraint(equalTo: contentArea.bottomAnchor),
         ])
-        DS.fadeIn(pane)
+        DS.slideIn(pane, fromRight: index > previous)
     }
 
     // MARK: Builders
 
     private func button(_ title: String, _ action: Selector) -> NSButton {
-        let result = DS.textButton(title, target: self, action: action)
+        let result = DS.secondaryButton(title, target: self, action: action)
         actionButtons.append(result)
         return result
     }
@@ -199,7 +194,7 @@ final class StartupSettingsController: NSViewController {
         if let detail {
             let detailLabel = label(detail)
             detailLabel.font = .systemFont(ofSize: 11.5)
-            detailLabel.preferredMaxLayoutWidth = 320
+            detailLabel.preferredMaxLayoutWidth = 460
             detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             texts.addArrangedSubview(detailLabel)
         }
@@ -431,47 +426,6 @@ final class StartupSettingsController: NSViewController {
         ])
     }
 
-    private func runtimeView() -> NSView {
-        packages.isEditable = true
-        packages.placeholderString = "php@8.4, mysql@8.4, postgresql@17, redis, nginx…"
-        phpDefault.widthAnchor.constraint(equalToConstant: 160).isActive = true
-        nginxDefault.widthAnchor.constraint(equalToConstant: 220).isActive = true
-        nodeVersion.placeholderString = "e.g. 22.20.0"
-        nodeVersion.widthAnchor.constraint(equalToConstant: 130).isActive = true
-
-        let packageButtons = hstack([
-            button("Refresh Versions", #selector(refreshPackages)),
-            button("Install", #selector(installPackage)),
-            button("Update", #selector(updatePackage)),
-        ])
-        let packageControls = NSStackView(views: [packages, packageButtons])
-        packageControls.orientation = .vertical
-        packageControls.alignment = .leading
-        packageControls.spacing = 10
-        packages.widthAnchor.constraint(equalTo: packageControls.widthAnchor).isActive = true
-
-        return pane([
-            section("Install runtime", [card([
-                row("shippingbox.fill", "Homebrew packages",
-                    "Pick a package, or refresh to load versions available from Homebrew.", nil),
-                padded(packageControls),
-            ])], footer: "PHP updates can replace the selected migrated build. Database versions appear in New Instance after installation; keep separate data directories for different major versions."),
-            section("Web defaults", [card([
-                row("chevron.left.forwardslash.chevron.right", "Default PHP",
-                    "Used by sites without a pinned PHP version.",
-                    hstack([phpDefault, button("Use", #selector(usePHP))])),
-                row("server.rack", "nginx build",
-                    "The nginx binary that serves your .test sites.",
-                    hstack([nginxDefault, button("Use", #selector(useNginx))])),
-            ])]),
-            section("Node.js", [card([
-                row("hexagon.fill", "Node version",
-                    "Enter a full version, then install or activate it.",
-                    hstack([nodeVersion, button("Install", #selector(installNode)), button("Use", #selector(useNode))])),
-            ])]),
-        ])
-    }
-
     // MARK: State
 
     func refresh() {
@@ -503,11 +457,11 @@ final class StartupSettingsController: NSViewController {
             let current = WebSettings.load()
             let recommended = PHPManager.effectiveDefault(current, available: php)
             let databases = DBInventory.all(forceFresh: true)
-            let nginx = NginxManager.candidates()
+            let localServices = LocalServices.added()
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.recommendedPHPVersion = recommended
-                self.addServiceListView(self.serviceChoice(self.nginx, symbol: "server.rack", title: "Nginx",
+                self.addServiceListView(self.serviceChoice(self.nginx, symbol: "server.rack", title: "Web server",
                     detail: "Serve local sites on HTTP \(current.httpPort) and HTTPS \(current.httpsPort)."))
                 self.addServiceListView(self.serviceChoice(self.dns, symbol: "network", title: "Local DNS",
                     detail: "Resolve every .\(current.tld) domain to this Mac."))
@@ -516,18 +470,12 @@ final class StartupSettingsController: NSViewController {
                     let toggle = TrayToggle()
                     toggle.isOn = preferences.phpVersions.contains(version.version)
                     self.selections.append(StartupSelection(id: version.version, button: toggle, kind: .php))
-                    let source = version.source.rawValue == "devbox" ? "DevBox" : version.source.rawValue.capitalized
+                    let source = ["devbox": "DevBox", "brew": "Homebrew"][version.source.rawValue] ?? version.source.rawValue.capitalized
                     let detail = isDefault ? "\(source) runtime · default for unpinned sites" : "\(source) runtime"
                     self.addServiceListView(self.serviceChoice(toggle, symbol: "chevron.left.forwardslash.chevron.right",
                                                                title: "PHP \(version.version)", detail: detail))
                 }
-                self.phpDefault.removeAllItems()
-                self.phpDefault.addItems(withTitles: php.map(\.version))
-                if let recommended { self.phpDefault.selectItem(withTitle: recommended) }
                 self.addServiceListView(self.serviceSectionLabel("Databases"))
-                self.nginxPaths = nginx.map(\.path)
-                self.nginxDefault.removeAllItems()
-                self.nginxDefault.addItems(withTitles: nginx.map { "\($0.label) · \($0.path)" })
                 if databases.isEmpty {
                     self.addServiceListView(self.emptyRow("No databases configured yet."))
                 }
@@ -538,6 +486,16 @@ final class StartupSettingsController: NSViewController {
                     let detail = "\(db.kind.displayName) \(db.version) · port \(db.port)"
                     self.addServiceListView(self.serviceChoice(toggle, symbol: DS.engineSymbol(db.kind),
                                                                title: db.name, detail: detail))
+                }
+                if !localServices.isEmpty {
+                    self.addServiceListView(self.serviceSectionLabel(ServiceOffer.Group.tools.rawValue))
+                }
+                for service in localServices {
+                    let toggle = TrayToggle()
+                    toggle.isOn = preferences.localServiceIDs.contains(service.id)
+                    self.selections.append(StartupSelection(id: service.id, button: toggle, kind: .local))
+                    self.addServiceListView(self.serviceChoice(toggle, symbol: service.symbol, title: service.name,
+                                                               detail: service.endpoint))
                 }
                 self.refreshing = false
                 self.actionButtons.forEach { $0.isEnabled = true }
@@ -610,6 +568,9 @@ final class StartupSettingsController: NSViewController {
         preferences.databaseIDs = Set(selections.filter {
             $0.kind == .database && $0.button.isOn
         }.map(\.id))
+        preferences.localServiceIDs = Set(selections.filter {
+            $0.kind == .local && $0.button.isOn
+        }.map(\.id))
         let result = preferences.save()
         setStatus(result.ok ? .success : .failure, result.ok ? "Startup preferences saved." : result.message)
         if !result.ok { WebUIAction.alert("Couldn't save startup services", result.message) }
@@ -635,7 +596,7 @@ final class StartupSettingsController: NSViewController {
             switch selection.kind {
             case .php:
                 selection.button.isOn = selection.id == recommendedPHPVersion
-            case .database:
+            case .database, .local:
                 selection.button.isOn = false
             }
         }
@@ -679,56 +640,4 @@ final class StartupSettingsController: NSViewController {
     @objc private func repairSetup() { SetupAssistantController.shared.present() }
 
     @objc private func openLoginSettings() { SMAppService.openSystemSettingsLoginItems() }
-
-    @objc private func refreshPackages() {
-        run {
-            let response = RuntimeInstaller.availablePackages()
-            DispatchQueue.main.async {
-                self.packages.removeAllItems()
-                self.packages.addItems(withObjectValues: response.packages)
-            }
-            return response.result
-        }
-    }
-
-    @objc private func installPackage() { changePackage(update: false) }
-    @objc private func updatePackage() { changePackage(update: true) }
-    private func changePackage(update: Bool) {
-        let package = packages.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        run {
-            if package == "nginx" { return NginxManager.update(settings: WebSettings.load()) }
-            return RuntimeInstaller.install(package, update: update)
-        }
-    }
-
-    @objc private func usePHP() {
-        guard let version = phpDefault.titleOfSelectedItem else { return }
-        run {
-            // Saves webserver.json and repoints the terminal `php` shims.
-            let cli = PHPManager.useCLI(version: version)
-            guard cli.ok else { return cli }
-            let settings = WebSettings.load()
-            if WebServer.status(settings).nginxRunning {
-                let started = PHPManager.installed().first { $0.version == version }.map { PHPManager.start($0) }
-                if let started, !started.ok { return started }
-                return WebServer.reload(settings)
-            }
-            return .success("Default PHP is now \(version)")
-        }
-    }
-
-    @objc private func useNginx() {
-        let index = nginxDefault.indexOfSelectedItem
-        guard nginxPaths.indices.contains(index) else { return }
-        let path = nginxPaths[index]
-        run { NginxManager.use(path, settings: WebSettings.load()) }
-    }
-    @objc private func installNode() {
-        let version = nodeVersion.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        run { NodeManager.install(version) }
-    }
-    @objc private func useNode() {
-        let version = nodeVersion.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        run { NodeManager.use(version) }
-    }
 }

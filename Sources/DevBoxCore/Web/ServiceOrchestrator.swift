@@ -29,6 +29,11 @@ public enum ServiceOrchestrator {
             notes.append(result.message)
             ok = result.ok && ok
         }
+        for service in LocalServices.added() where preferences.localServiceIDs.contains(service.id) {
+            let result = LocalServices.start(service)
+            notes.append(result.message)
+            ok = result.ok && ok
+        }
         return OperationResult(ok: ok, message: notes.isEmpty ? "No default services selected" : notes.joined(separator: "\n"))
     }
 
@@ -52,6 +57,12 @@ public enum ServiceOrchestrator {
         if !DBInventory.all().contains(where: { !$0.isRunning }) {
             notes.append("all databases running")
         }
+        for service in LocalServices.added() {
+            progress("starting \(service.name)")
+            let result = LocalServices.start(service)
+            notes.append(result.message)
+            ok = result.ok && ok
+        }
         return OperationResult(ok: ok, message: notes.joined(separator: "\n"))
     }
 
@@ -68,6 +79,12 @@ public enum ServiceOrchestrator {
             let result = DBInventory.toggle(db, on: false)
             notes.append(result.message)
             if !result.ok { ok = false }
+        }
+        for service in LocalServices.added() where LocalServices.isRunning(service) {
+            progress("stopping \(service.name)")
+            let result = LocalServices.stop(service)
+            notes.append(result.message)
+            ok = result.ok && ok
         }
         let remaining = DBInventory.all(forceFresh: true).filter(\.isRunning)
         if !remaining.isEmpty {

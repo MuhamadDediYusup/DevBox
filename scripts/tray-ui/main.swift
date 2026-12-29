@@ -14,7 +14,7 @@ extension Bundle {
 // The UI is compiled with these in-memory collaborators so tests never start,
 // stop, scan, or open the user's services.
 enum PendingOp: String {
-    case starting, stopping, restarting, deleting
+    case starting, stopping, restarting, updating, deleting
     var label: String { rawValue.capitalized }
 }
 
@@ -44,6 +44,7 @@ final class WebStateMonitor {
         let settings: WebSettings
         let status: WebServerStatus
         let sites: [Site]
+        var localServices: [LocalServices.Status] = []
     }
     static let shared = WebStateMonitor()
     var current: Snapshot?

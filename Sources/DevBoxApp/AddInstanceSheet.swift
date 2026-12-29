@@ -13,7 +13,7 @@ final class AddInstanceSheet: NSWindowController, NSWindowDelegate {
     private var kinds: [EngineKind] = []
     private var selectedKind: EngineKind = .postgresql
     private var busy = false
-    private var installing = false
+    private var suggestedName = ""
     private var finished = false
 
     private var engineCardViews: [EngineKind: EngineSelectCard] = [:]
@@ -21,7 +21,6 @@ final class AddInstanceSheet: NSWindowController, NSWindowDelegate {
     private var versionPopup: NSPopUpButton!
     private var portField: NSTextField!
     private var errorField: NSTextField!
-    private var installButton: NSButton!
     private var createButton: NSButton!
     private var cancelButton: NSButton!
 
@@ -33,7 +32,7 @@ final class AddInstanceSheet: NSWindowController, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        window.title = "New database"
+        window.title = "New Database"
         super.init(window: window)
         window.delegate = self
         buildForm()
@@ -70,7 +69,7 @@ final class AddInstanceSheet: NSWindowController, NSWindowDelegate {
         // Header
         let titleLabel = NSTextField(labelWithString: "New database")
         titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
-        let subtitleLabel = NSTextField(labelWithString: "Choose an engine, then name the instance and pick a port.")
+        let subtitleLabel = NSTextField(labelWithString: "DevBox downloads it if needed, then starts it.")
         subtitleLabel.font = .systemFont(ofSize: 12.5)
         subtitleLabel.textColor = .secondaryLabelColor
         let header = NSStackView(views: [titleLabel, subtitleLabel])
@@ -107,13 +106,6 @@ final class AddInstanceSheet: NSWindowController, NSWindowDelegate {
         versionPopup.translatesAutoresizingMaskIntoConstraints = false
         versionPopup.widthAnchor.constraint(equalToConstant: 150).isActive = true
 
-        installButton = DS.textButton("Download", symbol: "arrow.down.circle",
-                                      target: self, action: #selector(installClicked))
-        installButton.toolTip = "Download this engine version"
-        let versionControls = NSStackView(views: [installButton, versionPopup])
-        versionControls.orientation = .horizontal
-        versionControls.spacing = 10
-
         portField = NSTextField()
         portField.placeholderString = "5432"
         portField.controlSize = .regular
@@ -124,7 +116,7 @@ final class AddInstanceSheet: NSWindowController, NSWindowDelegate {
 
         let box = FormBoxView(rows: [
             ("Name", nameField),
-            ("Version", versionControls),
+            ("Version", versionPopup),
             ("Port", portField),
         ])
         root.addArrangedSubview(box)
@@ -171,7 +163,12 @@ final class AddInstanceSheet: NSWindowController, NSWindowDelegate {
             card.setSelected(k == kind)
         }
         refreshVersionPopup(kind: kind)
-        portField.stringValue = "\(kind.defaultPort)"
+        let suggestion = ServiceCatalog.suggestion(for: kind, inventory: existing)
+        if nameField.stringValue.isEmpty || nameField.stringValue == suggestedName {
+            nameField.stringValue = suggestion.name
+        }
+        suggestedName = suggestion.name
+        portField.stringValue = "\(suggestion.port ?? kind.defaultPort)"
     }
 
     private var catalogKinds: [EngineKind] {
@@ -184,20 +181,21 @@ final class AddInstanceSheet: NSWindowController, NSWindowDelegate {
         let catalogVersions = EngineInstaller.catalog.filter { $0.kind == kind }.map { $0.version }
         var seen = Set<String>()
         for version in local where seen.insert(version).inserted {
-            versionPopup.addItem(withTitle: version)
+            versionPopup.addItem(withTitle: ServiceCatalog.displayVersion(version))
+            versionPopup.lastItem?.representedObject = version
         }
         for version in catalogVersions where !seen.contains(version) {
-            versionPopup.addItem(withTitle: "\(version) (Download)")
+            versionPopup.addItem(withTitle: "\(ServiceCatalog.displayVersion(version)) (Download)")
             versionPopup.lastItem?.representedObject = version
         }
     }
 
     private var chosenVersionString: String? {
-        guard let title = versionPopup.titleOfSelectedItem else { return nil }
-        return title.replacingOccurrences(of: " (Download)", with: "")
+        versionPopup.selectedItem?.representedObject as? String
     }
 
     private func setError(_ message: String) {
+        errorField.textColor = busy ? .secondaryLabelColor : .systemRed
         errorField.stringValue = message
     }
 
@@ -224,48 +222,9 @@ final class AddInstanceSheet: NSWindowController, NSWindowDelegate {
         nameField.isEnabled = !value
         versionPopup.isEnabled = !value
         portField.isEnabled = !value
-        installButton.isEnabled = !value && !installing
         createButton.isEnabled = !value
         cancelButton.isEnabled = !value
         if let message { setError(message) }
-    }
-
-    @objc private func installClicked() {
-        guard !busy, !installing else { return }
-        guard let version = chosenVersionString else { return }
-        guard let target = EngineInstaller.catalog.first(where: {
-            $0.kind == selectedKind && $0.version == version
-        }) else {
-            setError("\(selectedKind.displayName) \(version) is already installed locally")
-            return
-        }
-
-        installing = true
-        installButton.isEnabled = false
-        createButton.isEnabled = false
-        setError("Downloading \(selectedKind.displayName) \(version)…")
-
-        ServiceOperations.enqueue { [weak self] in
-            guard let self else { return }
-            let result = EngineInstaller.install(target) { message in
-                DispatchQueue.main.async { self.setError(message) }
-            }
-            // Engine discovery scans the filesystem: keep it off the main thread.
-            let discovered = result == "ok" ? SharedRoot.discover() : []
-            DispatchQueue.main.async {
-                self.installing = false
-                self.installButton.isEnabled = !self.busy
-                self.createButton.isEnabled = !self.busy
-                if result == "ok" {
-                    self.engines = discovered
-                    self.setError("")
-                    self.refreshVersionPopup(kind: self.selectedKind)
-                    self.versionPopup.selectItem(withTitle: version)
-                } else {
-                    self.setError(result)
-                }
-            }
-        }
     }
 
     @objc private func cancelClicked() {
@@ -288,7 +247,7 @@ final class AddInstanceSheet: NSWindowController, NSWindowDelegate {
         let name = nameField.stringValue.trimmingCharacters(in: .whitespaces)
         let kind = selectedKind
         let localEngines = engines
-        setBusy(true, "Creating \(kind.displayName) instance…")
+        setBusy(true, "Creating \(name)…")
 
         ServiceOperations.enqueue { [weak self] in
             guard let self else { return }
@@ -324,7 +283,9 @@ final class AddInstanceSheet: NSWindowController, NSWindowDelegate {
                     self.finishCreate(error: "Couldn't write instances.json")
                     return
                 }
+                let started = ServiceManager.start(instance)
                 self.finishCreate(error: nil)
+                if !started.ok { WebUIAction.alert("\(name) was created but did not start", started.message) }
             } catch {
                 self.finishCreate(error: error.localizedDescription)
             }

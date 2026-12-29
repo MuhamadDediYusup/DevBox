@@ -35,6 +35,7 @@ Optional checks, each isolated from your real setup:
 ./scripts/test-database-accounts.sh     # needs real PostgreSQL/MySQL binaries
 python3 scripts/test-daemon.py          # daemon socket protocol
 python3 scripts/test-node-install.py
+./scripts/test-local-services.sh        # part of check.sh; skipped if a port is busy
 ```
 
 Run `./scripts/check.sh` before opening a pull request. If you changed anything users
@@ -53,6 +54,30 @@ in-memory fixtures, asserts each capture contains content, and writes the PNGs t
 README references. It never reads your databases or sites. If you change the layout,
 regenerate the images and include them in the same commit. Keep fixture data neutral
 — no real usernames, hostnames or project names.
+
+## Adding a service
+
+Anything that is one Homebrew formula and one loopback process is a single entry in
+`LocalServices.all` (`Sources/DevBoxCore/LocalServices.swift`). The Add Service sheet,
+Services page, menu bar panel, startup settings and `devboxctl service` all read that
+list. Bind to `127.0.0.1` and pass the `marker` path as its own argument: DevBox uses it
+to recognise the process it started. Other kinds of installs go in
+`ServiceCatalog.swift`.
+
+## Adding a runtime
+
+`RuntimeManager.inventory()` builds the Runtimes page and `devboxctl runtime`. A tool
+that mise can install only needs its key in `RuntimeManager.offers()` and a display name
+in `names`. Change another version manager only through its own command, never by editing
+its files, and keep `inventory()` free of network calls: it runs each time the page opens.
+
+## Announcing updates
+
+`UpdateChecker.check()` is the only code that looks for new versions online. It stores its
+answers in `updates.json`; pages compare those with what is installed and must not start a
+check of their own. Do not schedule it: `UpdateMonitor` asks at most once a day, when a page
+that shows updates opens. A new source needs a `Question` with an address and a parser.
+An engine is only offered an update that keeps its data readable (`isUpdatableEngine`).
 
 ## Code conventions
 

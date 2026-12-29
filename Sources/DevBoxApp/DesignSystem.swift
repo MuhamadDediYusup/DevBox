@@ -290,10 +290,15 @@ final class ChipIconView: NSView {
     private let imageView = NSImageView()
     private var brandColor: NSColor?
     private let side: CGFloat
+    private let tile: Bool
+    private let monogram = NSTextField(labelWithString: "")
     private var logoSize: [NSLayoutConstraint] = []
+    private var glyphSide: CGFloat { tile ? side * 0.64 : side * 0.95 }
 
-    init(side: CGFloat = 36) {
+    /// `tile` seats the icon on a neutral plate so logos of any shape line up.
+    init(side: CGFloat = 36, tile: Bool = false) {
         self.side = side
+        self.tile = tile
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = side * 0.28
@@ -303,16 +308,32 @@ final class ChipIconView: NSView {
         imageView.translatesAutoresizingMaskIntoConstraints = false
         imageView.imageScaling = .scaleProportionallyUpOrDown
         addSubview(imageView)
+        monogram.font = .systemFont(ofSize: side * 0.44, weight: .semibold)
+        monogram.textColor = DS.muted
+        monogram.setAccessibilityElement(false)
+        monogram.isHidden = true
+        monogram.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(monogram)
         logoSize = [
-            imageView.widthAnchor.constraint(equalToConstant: side * 0.95),
-            imageView.heightAnchor.constraint(equalToConstant: side * 0.95),
+            imageView.widthAnchor.constraint(equalToConstant: glyphSide),
+            imageView.heightAnchor.constraint(equalToConstant: glyphSide),
         ]
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: side),
             heightAnchor.constraint(equalToConstant: side),
             imageView.centerXAnchor.constraint(equalTo: centerXAnchor),
             imageView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            monogram.centerXAnchor.constraint(equalTo: centerXAnchor),
+            monogram.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
+        refreshBackground()
+    }
+
+    func configure(monogram text: String) {
+        monogram.stringValue = text.prefix(1).uppercased()
+        monogram.isHidden = false
+        imageView.isHidden = true
+        refreshBackground()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -326,7 +347,7 @@ final class ChipIconView: NSView {
                 imageView.contentTintColor = .white
             } else {
                 // Brand-colored logo on a clear background.
-                let px = side * 0.95
+                let px = glyphSide
                 image.size = NSSize(width: px, height: px)
                 imageView.image = DS.tinted(image, tint)
                 imageView.contentTintColor = nil
@@ -335,7 +356,7 @@ final class ChipIconView: NSView {
         } else {
             NSLayoutConstraint.deactivate(logoSize)
             imageView.contentTintColor = nil
-            imageView.image = DS.symbol(symbol, fallback: fallback, size: chip == nil ? side * 0.7 : side * 0.42,
+            imageView.image = DS.symbol(symbol, fallback: fallback, size: chip == nil ? side * (tile ? 0.44 : 0.7) : side * 0.42,
                                         weight: chip == nil ? .regular : .semibold, tint: chip == nil ? tint : .white)
         }
         brandColor = chip
@@ -343,12 +364,126 @@ final class ChipIconView: NSView {
     }
 
     private func refreshBackground() {
-        layer?.backgroundColor = brandColor?.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = (brandColor ?? (tile ? DS.ink.withAlphaComponent(0.06) : nil))?.cgColor
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         refreshBackground()
+    }
+}
+
+// MARK: - Search
+
+/// Capsule search field: the ⌘F hint gives way to a clear button once there is text.
+final class DSSearchField: NSView {
+    private final class Field: NSTextField {
+        var onFocus: (() -> Void)?
+        override func becomeFirstResponder() -> Bool {
+            let ok = super.becomeFirstResponder()
+            if ok { onFocus?() }
+            return ok
+        }
+    }
+
+    private let field = Field()
+    private let icon = NSImageView()
+    private let hint = NSTextField(labelWithString: "⌘F")
+    private let clear = NSButton()
+    private var focused = false { didSet { refresh() } }
+
+    var delegate: NSTextFieldDelegate? {
+        get { field.delegate }
+        set { field.delegate = newValue }
+    }
+    var stringValue: String {
+        get { field.stringValue }
+        set { field.stringValue = newValue; refresh() }
+    }
+    var placeholderString: String? {
+        get { field.placeholderString }
+        set { field.placeholderString = newValue; field.setAccessibilityLabel(newValue) }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = 16
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 1
+        icon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: 13)
+        field.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.setAccessibilitySubrole(.searchField)
+        field.onFocus = { [weak self] in self?.focused = true }
+        hint.font = .systemFont(ofSize: 11, weight: .medium)
+        hint.textColor = .tertiaryLabelColor
+        hint.setAccessibilityElement(false)
+        clear.isBordered = false
+        clear.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Clear search")
+        clear.contentTintColor = .secondaryLabelColor
+        clear.setAccessibilityLabel("Clear search")
+        clear.target = self
+        clear.action = #selector(clearClicked)
+        for view in [icon, field, hint, clear] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 32),
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 11),
+            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 15),
+            field.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+            field.centerYAnchor.constraint(equalTo: centerYAnchor),
+            field.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -36),
+            hint.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            hint.centerYAnchor.constraint(equalTo: centerYAnchor),
+            clear.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            clear.centerYAnchor.constraint(equalTo: centerYAnchor),
+            clear.widthAnchor.constraint(equalToConstant: 20),
+            clear.heightAnchor.constraint(equalToConstant: 20),
+        ])
+        NotificationCenter.default.addObserver(self, selector: #selector(editingEnded),
+                                               name: NSControl.textDidEndEditingNotification, object: field)
+        NotificationCenter.default.addObserver(self, selector: #selector(refresh),
+                                               name: NSControl.textDidChangeNotification, object: field)
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    func focus() { window?.makeFirstResponder(field) }
+
+    override func mouseDown(with event: NSEvent) { focus() }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .iBeam) }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); refresh() }
+
+    @objc private func editingEnded() { focused = false }
+
+    @objc private func clearClicked() {
+        stringValue = ""
+        delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+        focus()
+    }
+
+    @objc private func refresh() {
+        clear.isHidden = field.stringValue.isEmpty
+        hint.isHidden = focused || !field.stringValue.isEmpty
+        icon.contentTintColor = focused ? DS.ink : .secondaryLabelColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            DS.setBackground(layer, DS.ink.withAlphaComponent(focused ? 0.08 : 0.05).cgColor)
+            DS.setBorder(layer, (focused ? NSColor.controlAccentColor : DS.ink.withAlphaComponent(0.10)).cgColor)
+        }
     }
 }
 
@@ -721,6 +856,12 @@ extension DS {
 
     static func secondaryButton(_ title: String, symbol: String? = nil, target: AnyObject?, action: Selector) -> NSButton {
         button(title: title, symbol: symbol, size: .regular, target: target, action: action)
+    }
+
+    static func updateButton(target: AnyObject?, action: Selector) -> NSButton {
+        let b = button(title: "Update", target: target, action: action)
+        b.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return b
     }
 
     static func iconButton(_ symbol: String, toolTip: String, target: AnyObject?, action: Selector) -> NSButton {
@@ -1325,6 +1466,44 @@ extension DS {
         guard let layer else { return }
         crossfade(layer, "borderColor", from: layer.presentation()?.borderColor ?? layer.borderColor, to: color, duration)
         layer.borderColor = color
+    }
+
+    /// Settles in about a third of a second with a barely visible overshoot.
+    static func spring(_ keyPath: String, from value: Any?) -> CASpringAnimation {
+        let animation = CASpringAnimation(keyPath: keyPath)
+        animation.fromValue = value
+        animation.stiffness = 480
+        animation.damping = 36
+        animation.duration = animation.settlingDuration
+        return animation
+    }
+
+    /// Brings a page in from the side its tab is on.
+    static func slideIn(_ view: NSView, fromRight: Bool) {
+        guard !reduceMotion, view.window != nil else { return }
+        view.wantsLayer = true
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.duration = 0.18
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        view.layer?.add(fade, forKey: "devbox.appear")
+        view.layer?.add(spring("transform.translation.x", from: fromRight ? 18 : -18), forKey: "devbox.slide")
+    }
+
+    /// Solid capsule for the menu bar: white with black text on a dark bar, the
+    /// reverse on a light one.
+    static func menuBarPill(_ text: String) -> NSImage {
+        let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        let textSize = (text as NSString).size(withAttributes: [.font: font])
+        let size = NSSize(width: ceil(textSize.width) + 16, height: 18)
+        return NSImage(size: size, flipped: false) { rect in
+            let dark = NSAppearance.currentDrawing().bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            (dark ? NSColor.white : .black).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2).fill()
+            (text as NSString).draw(at: NSPoint(x: 8, y: (rect.height - textSize.height) / 2),
+                                    withAttributes: [.font: font, .foregroundColor: dark ? NSColor.black : .white])
+            return true
+        }
     }
 
     static func pulse(_ layer: CALayer?) {

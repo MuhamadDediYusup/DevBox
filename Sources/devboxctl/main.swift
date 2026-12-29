@@ -43,10 +43,18 @@ func usage() -> Never {
       devboxctl nginx use <devbox|herd|brew|version>
       devboxctl nginx update                  install/upgrade via Homebrew, adopt if newer
       devboxctl nginx config [--edit]         open the user overrides file (never rewritten)
-      devboxctl service start-all|stop-all    web stack + every database
+      devboxctl service list                  everything that can be added
+      devboxctl service add <id> [version]    download, configure and start it
+      devboxctl service start|stop|update|remove <id>  Mailpit, Meilisearch, Memcached or a Homebrew service
+      devboxctl service start-all|stop-all    web stack + every database and service
       devboxctl doctor [--full]               validate the whole serving chain
       devboxctl which <site>                  resolve a site's PHP, docroot and URL
       devboxctl node list|install <version>|use <version>|pin <site> <version>
+      devboxctl runtime list                  languages, tools and engines from mise, Homebrew and DevBox
+      devboxctl runtime versions <id>         versions that can be installed
+      devboxctl runtime install <id> <version> [--default]
+      devboxctl runtime use <id> <version> | update <id> | remove <id> <version>
+      devboxctl runtime outdated              look up newer versions
       devboxctl tld [<tld>]
       devboxctl migrate status|ca|certs|php|sites|all
     """)
@@ -153,8 +161,8 @@ func printSites() {
     }
 }
 
-func saveSettings(_ settings: WebSettings, _ message: String) {
-    guard settings.save() else { print("could not save settings"); exit(1) }
+func saveSettings(_ settings: WebSettings, replacing original: WebSettings, _ message: String) {
+    guard settings.save(replacing: original) else { print("could not save settings"); exit(1) }
     print(message)
     // Pins, links and parked paths feed the terminal `php` wrapper's map.
     let cli = PHPManager.syncCLILinks(settings: settings)
@@ -221,7 +229,8 @@ if args.first == "serve" {
         var updated = settings
         updated.httpPort = http
         updated.httpsPort = https
-        guard updated.save() else { print("could not save settings"); exit(1) }
+        if let error = updated.validationError() { print(error); exit(1) }
+        guard updated.save(replacing: settings) else { print("could not save settings"); exit(1) }
         print("ports are now \(http)/\(https)")
         let reload = WebServer.reload(updated)
         if !reload.ok { print("(reload: \(reload.message))") }
@@ -257,7 +266,8 @@ if args.first == "serve" {
 }
 
 if args.first == "site" {
-    var settings = WebSettings.load()
+    let original = WebSettings.load()
+    var settings = original
     let action = args.count > 1 ? args[1] : "list"
     switch action {
     case "list":
@@ -267,13 +277,13 @@ if args.first == "site" {
         let path = args.count > 2 ? args[2] : FileManager.default.currentDirectoryPath
         let result = SiteManager.park(path, settings: &settings)
         guard result.ok else { print(result.message); exit(1) }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     case "unpark":
         guard args.count > 2 else { usage() }
         let result = SiteManager.unpark(args[2], settings: &settings)
         guard result.ok else { print(result.message); exit(1) }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     case "link":
         let cwd = FileManager.default.currentDirectoryPath
@@ -281,13 +291,13 @@ if args.first == "site" {
         let name = args.count > 2 ? args[2] : (path as NSString).lastPathComponent
         let result = SiteManager.link(name: name, path: path, settings: &settings)
         guard result.ok else { print(result.message); exit(1) }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     case "unlink":
         guard args.count > 2 else { usage() }
         let result = SiteManager.unlink(name: args[2], settings: &settings)
         guard result.ok else { print(result.message); exit(1) }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     case "secure":
         guard args.count > 2 else { usage() }
@@ -304,7 +314,7 @@ if args.first == "site" {
         } else {
             ViteSupport.unpublish(host: host)
         }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     case "vite":
         guard args.count > 2 else { usage() }
@@ -318,13 +328,13 @@ if args.first == "site" {
         guard args.count > 3 else { usage() }
         let result = SiteManager.alias(site: args[2], name: args[3], settings: &settings)
         guard result.ok else { print(result.message); exit(1) }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     case "unalias":
         guard args.count > 2 else { usage() }
         let result = SiteManager.unalias(name: args[2], settings: &settings)
         guard result.ok else { print(result.message); exit(1) }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     case "isolate":
         guard args.count > 2 else { usage() }
@@ -344,7 +354,7 @@ if args.first == "site" {
         }
         let result = SiteManager.isolate(site: site, php: version, settings: &settings)
         guard result.ok else { print(result.message); exit(1) }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     default:
         usage()
@@ -376,7 +386,8 @@ if args.first == "shell" {
 }
 
 if args.first == "php" {
-    var settings = WebSettings.load()
+    let original = WebSettings.load()
+    var settings = original
     let action = args.count > 1 ? args[1] : "list"
     let php = PHPManager.installed()
     switch action {
@@ -408,7 +419,7 @@ if args.first == "php" {
         let version = args[3] == "none" ? nil : args[3]
         let result = SiteManager.pin(name: args[2], php: version, settings: &settings)
         guard result.ok else { print(result.message); exit(1) }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     case "start", "stop", "restart":
         guard args.count > 2 else { usage() }
@@ -487,22 +498,23 @@ if args.first == "php" {
 }
 
 if args.first == "tld" {
-    var settings = WebSettings.load()
+    let original = WebSettings.load()
+    var settings = original
     guard args.count > 1 else { print(settings.tld); exit(0) }
-    let tld = args[1].trimmingCharacters(in: CharacterSet(charactersIn: "."))
-    guard !tld.isEmpty,
-          tld.range(of: #"^[a-zA-Z0-9][a-zA-Z0-9.-]*$"#, options: .regularExpression) != nil else {
+    let tld = args[1].trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+    settings.tld = tld
+    guard settings.validationError() == nil else {
         print("invalid tld: \(args[1])")
         exit(1)
     }
-    settings.tld = tld
-    saveSettings(settings, "tld is now .\(tld)")
+    saveSettings(settings, replacing: original, "tld is now .\(tld)")
     print("note: \(DNSConfig.resolverPath(tld: tld)) must point at \(settings.loopback)")
     exit(0)
 }
 
 if args.first == "proxy" {
-    var settings = WebSettings.load()
+    let original = WebSettings.load()
+    var settings = original
     let action = args.count > 1 ? args[1] : "list"
     switch action {
     case "list":
@@ -516,13 +528,13 @@ if args.first == "proxy" {
         guard args.count > 3, let port = Int(args[3]) else { usage() }
         let result = ProxyManager.add(name: args[2], port: port, settings: &settings)
         guard result.ok else { print(result.message); exit(1) }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     case "remove", "rm":
         guard args.count > 2 else { usage() }
         let result = ProxyManager.remove(name: args[2], settings: &settings)
         guard result.ok else { print(result.message); exit(1) }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     default:
         usage()
@@ -600,6 +612,64 @@ if args.first == "node" {
     }
 }
 
+if args.first == "runtime" {
+    let action = args.count > 1 ? args[1] : "list"
+    let tools = RuntimeManager.inventory()
+    if action == "list" {
+        for tool in tools {
+            let versions = tool.versions.map { $0.isDefault && tool.canSwitch ? "\($0.label)*" : $0.label }
+            print("  \(tool.id.padding(toLength: 18, withPad: " ", startingAt: 0)) \(tool.name) (\(tool.source)): "
+                + (versions.isEmpty ? "not installed" : versions.joined(separator: ", ")))
+        }
+        print("\n* default")
+        exit(0)
+    }
+    if action == "outdated" {
+        let checked = UpdateChecker.check()
+        guard checked.ok else { print(checked.message); exit(1) }
+        let runtimes = UpdateChecker.updates(for: tools)
+        for tool in tools { if let version = runtimes[tool.id] { print("  \(tool.id): \(version)") } }
+        let services = UpdateChecker.updates(nginx: "", php: [], local: LocalServices.statuses(), brew: BrewServices.statuses())
+        for (id, version) in services.sorted(by: { $0.key < $1.key }) { print("  service \(id): \(version)") }
+        if runtimes.isEmpty && services.isEmpty { print("Everything is up to date") }
+        exit(0)
+    }
+    guard args.count > 2 else { usage() }
+    let wanted = args[2]
+    // `node` is enough unless two managers have one; then the first listed wins, as in Terminal.
+    let known = tools + RuntimeManager.offers()
+    guard let tool = known.first(where: { $0.id == wanted }) ?? known.first(where: { $0.key == wanted }) else {
+        print("unknown runtime \(wanted); see devboxctl runtime list")
+        exit(1)
+    }
+    /// Accepts the label as well, because ids of nginx builds are paths.
+    func versionID(_ text: String) -> String { tool.versions.first { $0.id == text || $0.label == text }?.id ?? text }
+    let result: OperationResult
+    switch action {
+    case "versions":
+        switch RuntimeManager.available(tool) {
+        case .success(let versions):
+            versions.prefix(60).forEach { print("  \($0.version)\($0.note.isEmpty ? "" : "  \($0.note)")") }
+            if versions.count > 60 { print("  … and \(versions.count - 60) older versions") }
+            exit(0)
+        case .failure(let error): result = .failure(error.message)
+        }
+    case "install":
+        guard args.count > 3 else { usage() }
+        result = RuntimeManager.install(tool, version: args[3], makeDefault: args.contains("--default")) { print($0) }
+    case "use":
+        guard args.count > 3 else { usage() }
+        result = RuntimeManager.use(tool, version: versionID(args[3]))
+    case "update": result = RuntimeManager.update(tool)
+    case "remove":
+        guard args.count > 3 else { usage() }
+        result = RuntimeManager.remove(tool, version: versionID(args[3]))
+    default: usage()
+    }
+    print(result.message)
+    exit(result.ok ? 0 : 1)
+}
+
 if args.first == "doctor" {
     let settings = WebSettings.load()
     let full = args.contains("--full")
@@ -658,8 +728,43 @@ if args.first == "nginx" {
 
 if args.first == "service" {
     let action = args.count > 1 ? args[1] : ""
-    guard action == "start-all" || action == "stop-all" else { usage() }
-    let result = action == "start-all" ? ServiceOrchestrator.startAll() : ServiceOrchestrator.stopAll()
+    let result: OperationResult
+    switch action {
+    case "start-all": result = ServiceOrchestrator.startAll()
+    case "stop-all": result = ServiceOrchestrator.stopAll()
+    case "list":
+        let state = ServiceCatalog.state()
+        for offer in ServiceCatalog.offers {
+            let status = state.installed[offer.id].map { have in
+                "  [installed\(have.isEmpty ? "" : ": " + have.joined(separator: ", "))]"
+            } ?? ""
+            let versions = offer.versions.isEmpty ? "" : "  (\(offer.versions.joined(separator: ", ")))"
+            print("  \(offer.id.padding(toLength: 12, withPad: " ", startingAt: 0)) \(offer.summary)\(versions)\(status)")
+        }
+        exit(0)
+    case "add":
+        guard args.count > 2, let offer = ServiceCatalog.offer(args[2]) else {
+            print("usage: devboxctl service add <\(ServiceCatalog.offers.map(\.id).joined(separator: "|"))> [version]")
+            exit(1)
+        }
+        result = ServiceCatalog.install(offer, version: args.count > 3 ? args[3] : nil) { print($0) }
+    case "start", "stop", "update", "remove":
+        if args.count > 2, let service = BrewServices.statuses().first(where: { $0.formula == args[2] }) {
+            result = action == "remove" ? BrewServices.uninstall(service.formula)
+                : action == "update" ? BrewServices.update(service.formula)
+                : BrewServices.set(service.formula, running: action == "start")
+            break
+        }
+        guard args.count > 2, let service = LocalServices.added().first(where: { $0.id == args[2] }) else {
+            let added = LocalServices.added().map(\.id).joined(separator: ", ")
+            print("choose an added service: \(added.isEmpty ? "(none yet, see devboxctl service list)" : added)")
+            exit(1)
+        }
+        result = action == "start" ? LocalServices.start(service)
+            : action == "stop" ? LocalServices.stop(service)
+            : action == "update" ? LocalServices.update(service) : LocalServices.remove(service)
+    default: usage()
+    }
     print(result.message)
     exit(result.ok ? 0 : 1)
 }
@@ -699,11 +804,12 @@ if args.first == "migrate" {
         print("\(count) PHP binary file(s) in \(WebRuntime.runtimeDir.path)/php")
         exit(report.ok ? 0 : 1)
     case "sites":
-        var settings = WebSettings.load()
+        let original = WebSettings.load()
+        var settings = original
         let report = Migration.adoptSites(settings: &settings)
         print(report.summary)
         guard report.ok else { exit(1) }
-        guard settings.save() else { print("could not save settings"); exit(1) }
+        guard settings.save(replacing: original) else { print("could not save settings"); exit(1) }
         let cliSync = PHPManager.syncCLILinks(settings: settings)
         if !cliSync.ok { print("(php cli: \(cliSync.message))") }
         print("\nParked paths now:")
@@ -724,14 +830,15 @@ if args.first == "migrate" {
         print("Copying PHP builds and configs (this takes a moment)…")
         Migration.adoptPHP(into: &report) { print("  \($0)") }
         Migration.adoptPHPConfigs(into: &report)
-        var settings = WebSettings.load()
+        let original = WebSettings.load()
+        var settings = original
         print("Adopting sites out of Herd's config…")
         let siteReport = Migration.adoptSites(settings: &settings)
         for line in siteReport.copied { print("  ✓ \(line)") }
         for line in siteReport.skipped { print("  ○ \(line)") }
         for line in siteReport.failed { print("  ✗ \(line)") }
         guard siteReport.ok else { exit(1) }
-        guard settings.save() else { print("could not save settings"); exit(1) }
+        guard settings.save(replacing: original) else { print("could not save settings"); exit(1) }
         let cliSync = PHPManager.syncCLILinks(settings: settings)
         if !cliSync.ok { print("(php cli: \(cliSync.message))") }
         let configResult = WebServer.writeConfigs(settings)

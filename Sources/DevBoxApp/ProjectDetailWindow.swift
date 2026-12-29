@@ -343,7 +343,7 @@ final class ProjectDetailWindowController: NSWindowController, NSTabViewDelegate
         let pinned = size > 0 && size < 4096
             ? (try? String(contentsOf: file, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
             : nil
-        let choices = NodeChoices(pinned: pinned, versions: NodeManager.installed().map(\.version))
+        let choices = NodeChoices(pinned: pinned, versions: NodeManager.usable().map(\.version))
         if choices != lastNodeChoices {
             lastNodeChoices = choices
             node.removeAllItems()
@@ -356,7 +356,7 @@ final class ProjectDetailWindowController: NSWindowController, NSTabViewDelegate
                 if let item = node.itemArray.first(where: { ($0.representedObject as? String) == pinned }) {
                     node.select(item)
                 } else {
-                    node.addItem(withTitle: "\(pinned) (not installed by DevBox)")
+                    node.addItem(withTitle: "\(pinned) (not installed)")
                     node.lastItem?.representedObject = pinned
                     node.selectItem(at: node.numberOfItems - 1)
                 }
