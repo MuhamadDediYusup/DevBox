@@ -105,10 +105,10 @@ enum WebUIAction {
 final class SitesTabController: NSViewController, PageAccessoryProviding {
     private let tunnelController: QuickTunnelController
     private var tableView: DatabaseTableView!
-    private lazy var parkButton = DS.textButton("Add…", symbol: "folder.badge.plus", target: self, action: #selector(parkMenuClicked))
+    private lazy var parkButton = DS.pageActionButton("Add Site", target: self, action: #selector(parkMenuClicked))
     private lazy var tunnelLauncher = DS.textButton("Public Tunnel", symbol: "globe", target: self, action: #selector(showTunnel))
     private let tunnelPopover = NSPopover()
-    var filters: [NSView] { [filterSegment] }
+    var filters: [NSView] { [filterTabs] }
     var accessoryViews: [NSView] { [tunnelLauncher, parkButton] }
     private var emptyState: EmptyStateView!
     private var siteListBox: GroupedListBox!
@@ -116,7 +116,8 @@ final class SitesTabController: NSViewController, PageAccessoryProviding {
     private var projectDetails: ProjectDetailWindowController?
     var onResultCount: ((Int, Int) -> Void)?
     var onClearSearch: (() -> Void)?
-    private var filterSegment: NSSegmentedControl!
+    private lazy var filterTabs = PageTabBar(titles: ["All", "HTTPS", "HTTP"], style: .filter,
+                                             target: self, action: #selector(filterChanged(_:)))
     private let tunnelSite = NSPopUpButton()
     private let tunnelButton = NSButton(title: "Start", target: nil, action: nil)
     private let tunnelCopy = NSButton(title: "Copy URL", target: nil, action: nil)
@@ -145,16 +146,8 @@ final class SitesTabController: NSViewController, PageAccessoryProviding {
     override func loadView() {
         let content = NSView(frame: NSRect(x: 0, y: 0, width: 720, height: 500))
 
-        filterSegment = NSSegmentedControl(
-            labels: ["All", "HTTPS", "HTTP"],
-            trackingMode: .selectOne,
-            target: self,
-            action: #selector(filterSegmentChanged)
-        )
-        filterSegment.selectedSegment = 0
-        filterSegment.segmentStyle = .rounded
-        filterSegment.controlSize = .regular
-        filterSegment.setAccessibilityLabel("Site security")
+        filterTabs.select(0)
+        filterTabs.setAccessibilityLabel("Site security")
         parkButton.toolTip = "Add a folder or project, or manage parked folders"
         configureTunnelPopover()
 
@@ -228,11 +221,16 @@ final class SitesTabController: NSViewController, PageAccessoryProviding {
         tunnelChanged()
         emptyState.configure(
             symbol: "globe",
-            title: "No sites configured",
-            detail: "Park a folder — every subproject is instantly served at <name>.\(settings.tld).",
+            title: "No sites yet",
+            detail: "Choose your projects folder. Every project inside opens at <name>.\(settings.tld).",
             actionTitle: "Park Folder…",
             action: { [weak self] in self?.parkClicked() }
         )
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        tableView.sizeLastColumnToFit()
     }
 
     func setFilterText(_ text: String) {
@@ -245,8 +243,9 @@ final class SitesTabController: NSViewController, PageAccessoryProviding {
         applyFilters(resetScroll: true)
     }
 
-    @objc private func filterSegmentChanged() {
-        secureFilterIndex = filterSegment.selectedSegment
+    @objc private func filterChanged(_ sender: NSButton) {
+        filterTabs.select(sender.tag)
+        secureFilterIndex = sender.tag
         applyFilters(resetScroll: true)
     }
 
@@ -292,7 +291,7 @@ final class SitesTabController: NSViewController, PageAccessoryProviding {
         guard displayedSites.isEmpty else { return }
         if sites.isEmpty {
             emptyState.configure(symbol: "globe", title: "No sites yet",
-                                 detail: "Park a folder — every subproject is instantly served at <name>.\(settings.tld).",
+                                 detail: "Choose your projects folder. Every project inside opens at <name>.\(settings.tld).",
                                  actionTitle: "Park Folder…", action: { [weak self] in self?.parkClicked() })
         } else {
             emptyState.configure(symbol: "magnifyingglass", title: "No matching sites",
@@ -300,7 +299,7 @@ final class SitesTabController: NSViewController, PageAccessoryProviding {
                                  actionTitle: "Show All", action: { [weak self] in
                                      guard let self else { return }
                                      self.filterQuery = ""
-                                     self.filterSegment.selectedSegment = 0
+                                     self.filterTabs.select(0)
                                      self.secureFilterIndex = 0
                                      self.onClearSearch?()
                                      self.applyFilters(resetScroll: true)
@@ -346,8 +345,7 @@ final class SitesTabController: NSViewController, PageAccessoryProviding {
         applyFilters(refreshRows: refreshRows)
 
         let secured = sites.filter(\.secured).count
-        filterSegment.setToolTip("\(sites.count) sites · \(secured) HTTPS · .\(settings.tld)", forSegment: 0)
-        onSummaryUpdate?("\(sites.count) sites · \(secured) HTTPS", secured > 0)
+        onSummaryUpdate?(sites.isEmpty ? "" : "\(sites.count) sites · \(secured) HTTPS", secured > 0)
     }
 
     private func configureTunnelPopover() {
@@ -794,8 +792,6 @@ extension SitesTabController: NSTableViewDataSource, NSTableViewDelegate {
             view.onSecureToggle = { [weak self] site in self?.toggleSecure(site: site) }
             view.onPHPChange = { [weak self] site, version in self?.changePHP(site: site, version: version) }
             view.onOpen = { [weak self] site in self?.openSite(site) }
-            view.onReveal = { site in NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: site.path) }
-            view.onDetails = { [weak self] site in self?.showDetails(for: site) }
             view.onNodeToggle = { [weak self] site in self?.toggleNode(site) }
             view.onMore = { [weak self] site, anchor in self?.popMoreMenu(for: site, from: anchor) }
             return view
@@ -815,14 +811,12 @@ final class SiteRowView: NSTableCellView {
     var onSecureToggle: ((Site) -> Void)?
     var onPHPChange: ((Site, String?) -> Void)?
     var onOpen: ((Site) -> Void)?
-    var onReveal: ((Site) -> Void)?
-    var onDetails: ((Site) -> Void)?
     var onMore: ((Site, NSView) -> Void)?
     var onNodeToggle: ((Site) -> Void)?
 
     private(set) var site: Site?
     private let card = ListRowBackground()
-    private let chip = ChipIconView(side: 24)
+    private let chip = ChipIconView(side: 32, tile: true)
     private let nameLabel = NSTextField(labelWithString: "")
     private let frameworkTag = TextChipView()
     private let urlLabel = NSTextField(labelWithString: "")
@@ -830,8 +824,6 @@ final class SiteRowView: NSTableCellView {
     private let nodeButton = NSButton()
     private let secureButton = NSButton()
     private let openButton = DSIconButton()
-    private let revealButton = DSIconButton()
-    private let detailsButton = DSIconButton()
     private let moreButton = DSIconButton()
 
     override init(frame frameRect: NSRect) {
@@ -840,7 +832,7 @@ final class SiteRowView: NSTableCellView {
         card.translatesAutoresizingMaskIntoConstraints = false
         addSubview(card)
 
-        for subview: NSView in [chip, nameLabel, frameworkTag, urlLabel, phpPopup, nodeButton, secureButton, openButton, revealButton, detailsButton, moreButton] {
+        for subview: NSView in [chip, nameLabel, frameworkTag, urlLabel, phpPopup, nodeButton, secureButton, openButton, moreButton] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             card.addSubview(subview)
         }
@@ -872,18 +864,10 @@ final class SiteRowView: NSTableCellView {
         secureButton.action = #selector(secureClicked)
 
         openButton.setSymbol("arrow.up.right", description: "Open in browser", weight: .regular)
-        revealButton.setSymbol("folder", description: "Reveal in Finder", weight: .regular)
-        detailsButton.setSymbol("info.circle", description: "Project details", weight: .regular)
         moreButton.setSymbol("ellipsis", description: "More actions")
         openButton.target = self
         openButton.action = #selector(openClicked)
         openButton.toolTip = "Open in browser"
-        revealButton.target = self
-        revealButton.action = #selector(revealClicked)
-        revealButton.toolTip = "Reveal in Finder"
-        detailsButton.target = self
-        detailsButton.action = #selector(detailsClicked)
-        detailsButton.toolTip = "Project details"
         moreButton.target = self
         moreButton.action = #selector(moreClicked)
         moreButton.toolTip = "More actions"
@@ -912,13 +896,7 @@ final class SiteRowView: NSTableCellView {
             moreButton.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -DS.gapSm),
             moreButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
 
-            detailsButton.trailingAnchor.constraint(equalTo: moreButton.leadingAnchor, constant: -DS.gapXs),
-            detailsButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-
-            revealButton.trailingAnchor.constraint(equalTo: detailsButton.leadingAnchor, constant: -DS.gapXs),
-            revealButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-
-            openButton.trailingAnchor.constraint(equalTo: revealButton.leadingAnchor, constant: -DS.gapXs),
+            openButton.trailingAnchor.constraint(equalTo: moreButton.leadingAnchor, constant: -DS.gapXs),
             openButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
 
             secureButton.trailingAnchor.constraint(equalTo: openButton.leadingAnchor, constant: -8),
@@ -928,7 +906,7 @@ final class SiteRowView: NSTableCellView {
 
             phpPopup.trailingAnchor.constraint(equalTo: secureButton.leadingAnchor, constant: -8),
             phpPopup.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-            phpPopup.widthAnchor.constraint(equalToConstant: 96),
+            phpPopup.widthAnchor.constraint(equalToConstant: 84),
             nodeButton.leadingAnchor.constraint(equalTo: phpPopup.leadingAnchor),
             nodeButton.trailingAnchor.constraint(equalTo: phpPopup.trailingAnchor),
             nodeButton.centerYAnchor.constraint(equalTo: phpPopup.centerYAnchor),
@@ -941,17 +919,8 @@ final class SiteRowView: NSTableCellView {
         let defaultPHP = settings.defaultPHP
         let pinnedPHP = settings.phpPins[site.name]
         self.site = site
-        let tintColor: NSColor = site.secured
-            ? NSColor(calibratedRed: 0.18, green: 0.72, blue: 0.45, alpha: 1.0)
-            : NSColor(calibratedRed: 0.20, green: 0.55, blue: 0.85, alpha: 1.0)
-
-        chip.configure(
-            symbol: site.secured ? "lock.shield.fill" : "globe",
-            tint: tintColor,
-            chip: nil
-        )
+        chip.configure(monogram: site.name)
         nameLabel.stringValue = site.name
-        detailsButton.setAccessibilityLabel("Project details for \(site.name)")
         urlLabel.stringValue = LaravelEnvironment.siteURL(site: site, settings: settings)
         frameworkTag.configure(text: site.framework.displayName, color: .secondaryLabelColor)
 
@@ -1008,16 +977,6 @@ final class SiteRowView: NSTableCellView {
     @objc private func openClicked() {
         guard let site else { return }
         onOpen?(site)
-    }
-
-    @objc private func revealClicked() {
-        guard let site else { return }
-        onReveal?(site)
-    }
-
-    @objc private func detailsClicked() {
-        guard let site else { return }
-        onDetails?(site)
     }
 
     @objc private func moreClicked() {
@@ -1127,6 +1086,11 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
         ])
 
         view = content
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        tableView.sizeLastColumnToFit()
     }
 
     func setFilterText(_ text: String) {
@@ -1496,7 +1460,7 @@ final class ServiceRowView: NSTableCellView {
 
     private(set) var entry: ServicesTabController.Row?
     private let card = ListRowBackground()
-    private let chip = ChipIconView(side: 24)
+    private let chip = ChipIconView(side: 32, tile: true)
     private let nameLabel = NSTextField(labelWithString: "")
     private let detailLabel = NSTextField(labelWithString: "")
     private let statusPill = StatusPillView()
@@ -1581,13 +1545,16 @@ final class ServiceRowView: NSTableCellView {
     func configure(_ entry: ServicesTabController.Row) {
         self.entry = entry
         let glyph: (symbol: String, tint: NSColor)
+        var logo: String?
         switch entry.kind {
-        case .nginx: glyph = ("globe", NSColor(calibratedRed: 0.18, green: 0.72, blue: 0.45, alpha: 1.0))
+        case .nginx:
+            logo = "nginx"
+            glyph = ("globe", NSColor(calibratedRed: 0.18, green: 0.72, blue: 0.45, alpha: 1.0))
         case .dnsmasq: glyph = ("network", NSColor(calibratedRed: 0.10, green: 0.65, blue: 0.80, alpha: 1.0))
         case .php: glyph = ("chevron.left.forwardslash.chevron.right", NSColor(calibratedRed: 0.58, green: 0.44, blue: 0.88, alpha: 1.0))
         }
 
-        chip.configure(symbol: glyph.symbol, tint: glyph.tint, chip: nil)
+        chip.configure(symbol: glyph.symbol, tint: glyph.tint, chip: nil, logo: logo)
         nameLabel.stringValue = entry.name
         detailLabel.stringValue = entry.detail
 

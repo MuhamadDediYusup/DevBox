@@ -57,7 +57,7 @@ the helper, the web stack needs it.
 .build/release/devboxctl service start-all
 ```
 
-1. **Sites -> Add... -> Park Folder** and pick your projects directory. Every
+1. **Sites -> Add Site... -> Park Folder** and pick your projects directory. Every
    immediate subdirectory becomes a `<name>.test` site.
 2. **Services -> Install PHP...** (or `devboxctl php install 8.4`).
 3. Open `http://my-app.test`. No port, no hosts file, no per-project setup.

@@ -104,15 +104,13 @@ final class StartupSettingsController: NSViewController {
     private lazy var recommendedButton = button("Use Recommended", #selector(useRecommendedStartup))
     private lazy var clearButton = button("Clear", #selector(clearStartupSelection))
 
+    private lazy var navigation = PageTabBar(titles: ["General", "Startup", "Runtimes"], style: .filter,
+                                             target: self, action: #selector(sectionChanged(_:)))
+
     override func loadView() {
         let root = NSView()
         panes = [generalView(), startupView(), runtimeView()]
 
-        let navigation = NSSegmentedControl(labels: ["General", "Startup", "Runtimes"],
-                                             trackingMode: .selectOne, target: self,
-                                             action: #selector(sectionChanged(_:)))
-        navigation.segmentStyle = .rounded
-        navigation.selectedSegment = 0
         navigation.setAccessibilityLabel("Settings section")
 
         status.heightAnchor.constraint(equalToConstant: 22).isActive = true
@@ -134,21 +132,23 @@ final class StartupSettingsController: NSViewController {
 
             contentArea.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             contentArea.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            contentArea.topAnchor.constraint(equalTo: header.bottomAnchor, constant: DS.gapSm),
+            contentArea.topAnchor.constraint(equalTo: header.bottomAnchor, constant: DS.gapLg),
             contentArea.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
         view = root
         select(0)
     }
 
-    @objc private func sectionChanged(_ sender: NSSegmentedControl) {
-        select(sender.selectedSegment)
+    @objc private func sectionChanged(_ sender: NSButton) {
+        select(sender.tag)
     }
 
     private func select(_ index: Int) {
         guard panes.indices.contains(index) else { return }
         let pane = panes[index]
+        navigation.select(index)
         guard pane.superview !== contentArea else { return }
+        let previous = panes.firstIndex { $0.superview === contentArea } ?? index
         contentArea.subviews.forEach { $0.removeFromSuperview() }
         pane.translatesAutoresizingMaskIntoConstraints = false
         contentArea.addSubview(pane)
@@ -158,13 +158,13 @@ final class StartupSettingsController: NSViewController {
             pane.topAnchor.constraint(equalTo: contentArea.topAnchor),
             pane.bottomAnchor.constraint(equalTo: contentArea.bottomAnchor),
         ])
-        DS.fadeIn(pane)
+        DS.slideIn(pane, fromRight: index > previous)
     }
 
     // MARK: Builders
 
     private func button(_ title: String, _ action: Selector) -> NSButton {
-        let result = DS.textButton(title, target: self, action: action)
+        let result = DS.secondaryButton(title, target: self, action: action)
         actionButtons.append(result)
         return result
     }
@@ -199,7 +199,7 @@ final class StartupSettingsController: NSViewController {
         if let detail {
             let detailLabel = label(detail)
             detailLabel.font = .systemFont(ofSize: 11.5)
-            detailLabel.preferredMaxLayoutWidth = 320
+            detailLabel.preferredMaxLayoutWidth = 460
             detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             texts.addArrangedSubview(detailLabel)
         }

@@ -1294,7 +1294,7 @@ private final class TrayPill: NSView {
 // MARK: - Buttons
 
 final class TrayButton: NSButton {
-    enum Style { case action, icon, link, segment, dashboardTab }
+    enum Style { case action, primary, icon, link, segment, dashboardTab }
 
     let style: Style
     var isSelectedTab = false { didSet { if oldValue != isSelectedTab { refreshAppearance() } } }
@@ -1317,7 +1317,8 @@ final class TrayButton: NSButton {
         case .action: layer?.cornerRadius = 7
         case .icon: layer?.cornerRadius = 7
         case .link: layer?.cornerRadius = 6
-        case .segment, .dashboardTab: layer?.cornerRadius = 7
+        case .segment: layer?.cornerRadius = 7
+        case .primary, .dashboardTab: layer?.cornerRadius = 14
         }
         if let symbol {
             image = NSImage(systemSymbolName: symbol, accessibilityDescription: accessibility ?? title)?
@@ -1369,7 +1370,7 @@ final class TrayButton: NSButton {
         var fill = NSColor.clear
 
         switch style {
-        case .action:
+        case .action, .primary:
             foreground = isEnabled ? DS.canvas : TrayPalette.secondary
             fill = DS.ink.withAlphaComponent(isEnabled ? (hovered ? 0.84 : 1) : 0.05)
         case .icon:
@@ -1408,8 +1409,21 @@ final class TrayButton: NSButton {
     }
 }
 
+extension DS {
+    /// The one prominent button of a page.
+    static func pageActionButton(_ title: String, target: AnyObject?, action: Selector) -> NSButton {
+        let b = TrayButton(title: title, symbol: "plus", style: .primary)
+        b.target = target
+        b.action = action
+        b.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        b.widthAnchor.constraint(equalToConstant: ceil(b.intrinsicContentSize.width) + 10).isActive = true
+        return b
+    }
+}
+
 final class PageTabBar: NSView {
-    enum Style { case compact, dashboard }
+    enum Style { case compact, dashboard, filter }
+    private var isCapsule: Bool { style != .compact }
 
     private let style: Style
     private let stack = NSStackView()
@@ -1422,40 +1436,41 @@ final class PageTabBar: NSView {
         self.style = style
         super.init(frame: .zero)
         wantsLayer = true
-        if style == .dashboard {
-            layer?.cornerRadius = 10
+        if isCapsule {
             layer?.cornerCurve = .continuous
             layer?.borderWidth = 0.5
         }
-        indicator.cornerRadius = style == .dashboard ? 7 : 1
+        indicator.cornerRadius = 1
         indicator.cornerCurve = .continuous
         layer?.addSublayer(indicator)
         stack.orientation = .horizontal
         stack.alignment = .centerY
-        stack.distribution = .fillEqually
-        stack.spacing = style == .dashboard ? 2 : 4
+        stack.distribution = style == .filter ? .fill : .fillEqually
+        stack.spacing = isCapsule ? 2 : 4
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         for (index, title) in titles.enumerated() {
             let button = TrayButton(title: title, accessibility: title,
-                                    style: style == .dashboard ? .dashboardTab : .segment)
+                                    style: isCapsule ? .dashboardTab : .segment)
             button.tag = index
             button.target = target
             button.action = action
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
-            button.heightAnchor.constraint(equalToConstant: style == .dashboard ? 28 : 26).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 26).isActive = true
             if style == .dashboard {
-                button.widthAnchor.constraint(greaterThanOrEqualToConstant: 76).isActive = true
+                button.widthAnchor.constraint(greaterThanOrEqualToConstant: 82).isActive = true
+            } else if style == .filter {
+                button.widthAnchor.constraint(equalToConstant: ceil(button.intrinsicContentSize.width) + 12).isActive = true
             }
             buttons.append(button)
             stack.addArrangedSubview(button)
         }
-        let inset: CGFloat = style == .dashboard ? 3 : 0
+        let inset: CGFloat = isCapsule ? 3 : 0
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: style == .dashboard ? inset : 1),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: style == .dashboard ? -inset : -4),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: isCapsule ? inset : 1),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: isCapsule ? -inset : -4),
         ])
         refreshAppearance()
     }
@@ -1472,12 +1487,16 @@ final class PageTabBar: NSView {
 
     override func layout() {
         super.layout()
+        if isCapsule {
+            layer?.cornerRadius = bounds.height / 2
+            indicator.cornerRadius = bounds.height / 2 - 3
+        }
         guard let selection else { return }
         stack.layoutSubtreeIfNeeded()
         let button = buttons[selection]
         let rect = convert(button.bounds, from: button)
         let width = min(rect.width, ceil(button.attributedTitle.size().width) + 12)
-        let destination = style == .dashboard ? rect : NSRect(x: rect.midX - width / 2, y: bounds.minY, width: width, height: 2)
+        let destination = isCapsule ? rect : NSRect(x: rect.midX - width / 2, y: bounds.minY, width: width, height: 2)
         let animate = animateSelection && window != nil && !DS.reduceMotion && !indicator.frame.isEmpty
         animateSelection = false
         guard indicator.frame != destination else { return }
@@ -1490,14 +1509,11 @@ final class PageTabBar: NSView {
         indicator.frame = destination
         CATransaction.commit()
         if animate {
-            let position = CABasicAnimation(keyPath: "position")
-            position.fromValue = fromPosition
-            let bounds = CABasicAnimation(keyPath: "bounds")
-            bounds.fromValue = fromBounds
+            let position = DS.spring("position", from: fromPosition)
+            let bounds = DS.spring("bounds", from: fromBounds)
             let group = CAAnimationGroup()
             group.animations = [position, bounds]
-            group.duration = 0.19
-            group.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 1, 0.5, 1)
+            group.duration = position.duration
             indicator.add(group, forKey: "selection")
         }
     }
@@ -1508,8 +1524,13 @@ final class PageTabBar: NSView {
     }
 
     private func refreshAppearance() {
-        if style == .dashboard {
+        if isCapsule {
             indicator.backgroundColor = (DS.isDark(self) ? DS.ink.withAlphaComponent(0.14) : DS.surface).trayCGColor(in: effectiveAppearance)
+            // From macOS 26 the toolbar already draws a glass capsule around the page tabs.
+            if style == .dashboard, #available(macOS 26.0, *) {
+                layer?.borderWidth = 0
+                return
+            }
             layer?.backgroundColor = DS.ink.withAlphaComponent(0.05).trayCGColor(in: effectiveAppearance)
             layer?.borderColor = DS.ink.withAlphaComponent(0.10).trayCGColor(in: effectiveAppearance)
         } else {
