@@ -452,7 +452,7 @@ expectEqual(EngineProcess.bindArguments(for: .mysql), ["--bind-address=127.0.0.1
             "MySQL listens on loopback only")
 expectEqual(EngineProcess.bindArguments(for: .mariadb), ["--bind-address=127.0.0.1"],
             "MariaDB listens on loopback only")
-expectEqual(EngineProcess.optionalArguments(for: .mysql), ["--mysqlx=OFF"],
+expectEqual(EngineProcess.optionalArguments(for: .mysql), ["--mysqlx=OFF", "--performance-schema=OFF"],
             "MySQL disables the unused shared X Protocol socket")
 expectEqual(EngineProcess.optionalArguments(for: .mariadb), [],
             "MariaDB has no MySQL X Protocol option")

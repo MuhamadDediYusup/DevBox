@@ -294,8 +294,16 @@ enum EngineProcess {
     /// port (33060). Multiple local MySQL instances then log bind errors even
     /// though the classic protocol is healthy. DevBox exposes the classic
     /// MySQL protocol only, so keep the optional listener disabled.
+    ///
+    /// The performance schema alone holds about 240 MB in an idle MySQL 9.5.
+    /// Redis wakes 10 times a second by default; once is enough for local work
+    /// and only delays the cleanup of expired keys nobody reads.
     static func optionalArguments(for kind: EngineKind) -> [String] {
-        kind == .mysql ? ["--mysqlx=OFF"] : []
+        switch kind {
+        case .mysql: return ["--mysqlx=OFF", "--performance-schema=OFF"]
+        case .redis: return ["--hz", "1"]
+        case .mariadb, .postgresql: return []
+        }
     }
 
     static func start(kind: EngineKind, binDir: URL, dataDir: URL, port: Int, name: String) -> OperationResult {
@@ -328,7 +336,7 @@ enum EngineProcess {
                 // periodically as well as on an orderly shutdown.
                 "--save", "60", "1",
                 "--logfile", log.path,
-            ], timeout: 20)
+            ] + optionalArguments(for: kind), timeout: 20)
             return result.ok
                 ? .success("Started \(name)")
                 : startFailure(name, result)

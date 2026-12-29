@@ -22,7 +22,8 @@ PHP-FPM: one window, one menu bar icon, one CLI.
 - **Adopts what is already installed** - engines and services found on the
   machine appear next to the ones DevBox creates itself.
 - **Low overhead** - `posix_spawn` instead of `Process`, `libproc` instead of
-  `ps`, no service polling, no timers while idle.
+  `ps`, no service polling, no timers while idle. MySQL runs without the
+  performance schema and Redis with `hz 1`, so idle servers stay small.
 - **No shell anywhere**, and the privileged helper authenticates its clients by
   uid.
 
@@ -135,6 +136,8 @@ work remotely. See
   nothing is bundled.
 - Database major versions are not migrated automatically. Create a separate
   instance and data directory instead.
+- MySQL instances start with `performance_schema` off, which also overrides a
+  `my.cnf` that turns it on.
 - The app is ad-hoc signed, not notarized, so Gatekeeper asks for confirmation on
   first launch on another Mac.
 
