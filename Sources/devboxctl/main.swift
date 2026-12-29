@@ -43,7 +43,10 @@ func usage() -> Never {
       devboxctl nginx use <devbox|herd|brew|version>
       devboxctl nginx update                  install/upgrade via Homebrew, adopt if newer
       devboxctl nginx config [--edit]         open the user overrides file (never rewritten)
-      devboxctl service start-all|stop-all    web stack + every database
+      devboxctl service list                  everything that can be added
+      devboxctl service add <id> [version]    download, configure and start it
+      devboxctl service start|stop|remove <id>  Mailpit, Meilisearch or Memcached
+      devboxctl service start-all|stop-all    web stack + every database and service
       devboxctl doctor [--full]               validate the whole serving chain
       devboxctl which <site>                  resolve a site's PHP, docroot and URL
       devboxctl node list|install <version>|use <version>|pin <site> <version>
@@ -662,8 +665,36 @@ if args.first == "nginx" {
 
 if args.first == "service" {
     let action = args.count > 1 ? args[1] : ""
-    guard action == "start-all" || action == "stop-all" else { usage() }
-    let result = action == "start-all" ? ServiceOrchestrator.startAll() : ServiceOrchestrator.stopAll()
+    let result: OperationResult
+    switch action {
+    case "start-all": result = ServiceOrchestrator.startAll()
+    case "stop-all": result = ServiceOrchestrator.stopAll()
+    case "list":
+        let state = ServiceCatalog.state()
+        for offer in ServiceCatalog.offers {
+            let status = state.installed[offer.id].map { have in
+                "  [installed\(have.isEmpty ? "" : ": " + have.joined(separator: ", "))]"
+            } ?? ""
+            let versions = offer.versions.isEmpty ? "" : "  (\(offer.versions.joined(separator: ", ")))"
+            print("  \(offer.id.padding(toLength: 12, withPad: " ", startingAt: 0)) \(offer.summary)\(versions)\(status)")
+        }
+        exit(0)
+    case "add":
+        guard args.count > 2, let offer = ServiceCatalog.offer(args[2]) else {
+            print("usage: devboxctl service add <\(ServiceCatalog.offers.map(\.id).joined(separator: "|"))> [version]")
+            exit(1)
+        }
+        result = ServiceCatalog.install(offer, version: args.count > 3 ? args[3] : nil) { print($0) }
+    case "start", "stop", "remove":
+        guard args.count > 2, let service = LocalServices.added().first(where: { $0.id == args[2] }) else {
+            let added = LocalServices.added().map(\.id).joined(separator: ", ")
+            print("choose an added service: \(added.isEmpty ? "(none yet, see devboxctl service list)" : added)")
+            exit(1)
+        }
+        result = action == "start" ? LocalServices.start(service)
+            : action == "stop" ? LocalServices.stop(service) : LocalServices.remove(service)
+    default: usage()
+    }
     print(result.message)
     exit(result.ok ? 0 : 1)
 }

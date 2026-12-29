@@ -92,6 +92,23 @@ public enum NodeManager {
         #endif
     }
 
+    /// Newest LTS release published by nodejs.org, or nil when it can't be read.
+    static func latestLTS() -> String? {
+        let response = Command.run("/usr/bin/curl", [
+            "--fail", "--silent", "--location", "--proto", "=https", "--proto-redir", "=https",
+            "--max-time", "30", "--max-filesize", "4194304", "https://nodejs.org/dist/index.json",
+        ], timeout: 35)
+        return response.ok ? parseLatestLTS(Data(response.output.utf8)) : nil
+    }
+
+    /// `lts` is `false` or a codename, so releases are read field by field.
+    static func parseLatestLTS(_ data: Data) -> String? {
+        guard let releases = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return nil }
+        return releases.lazy.filter { $0["lts"] is String }
+            .compactMap { ($0["version"] as? String).map { String($0.drop(while: { $0 == "v" })) } }
+            .first(where: isVersion)
+    }
+
     /// Downloads and unpacks an official nodejs.org build. Idempotent: an
     /// already-installed version is reported, not re-downloaded.
     public static func install(_ version: String, progress: (String) -> Void = { _ in }) -> OperationResult {

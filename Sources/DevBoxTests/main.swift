@@ -1313,6 +1313,50 @@ try! Data("bad JSON".utf8).write(to: preferencesURL)
 expect(!startupPreferences.save().ok, "corrupt startup preferences cannot be overwritten")
 try! goodPreferences.write(to: preferencesURL)
 
+try! Data(#"{"startOnOpen":true,"nginx":true,"dns":false,"phpVersions":["8.4"],"databaseIDs":[],"brewPHPVersions":[]}"#.utf8)
+    .write(to: preferencesURL)
+let olderPreferences = ServicePreferences.load()
+expect(olderPreferences.startOnOpen && olderPreferences.nginx && olderPreferences.phpVersions == ["8.4"]
+       && olderPreferences.localServiceIDs.isEmpty, "preferences saved before local services existed are kept")
+expect(olderPreferences.save().ok, "older preferences can be saved again")
+try! goodPreferences.write(to: preferencesURL)
+
+// MARK: Service catalog
+
+expectEqual(Set(ServiceCatalog.offers.map(\.id)).count, ServiceCatalog.offers.count, "catalog ids are unique")
+for case .database(let kind) in ServiceCatalog.offers.map(\.kind) {
+    for version in ServiceCatalog.offer(kind.rawValue)!.versions {
+        expect(EngineInstaller.catalog.contains(EngineVersion(kind: kind, version: version)),
+               "\(kind.rawValue) \(version) can be downloaded")
+    }
+}
+expect(!ServiceCatalog.engineVersions(.mysql, appleSilicon: false).contains { $0.hasSuffix("_arm64") },
+       "Intel Macs are not offered an Apple silicon build")
+expectEqual(ServiceCatalog.displayVersion("9.5.0_arm64"), "9.5.0", "archive suffix is hidden")
+expectEqual(ServiceCatalog.availableName("mysql", taken: []), "mysql", "first instance uses the plain name")
+expectEqual(ServiceCatalog.availableName("mysql", taken: ["MySQL", "mysql-2"]), "mysql-3", "taken names are skipped")
+expectEqual(ServiceCatalog.availablePort(from: 3306, reserved: [3306, 3308], inUse: { $0 == 3307 }), 3309,
+            "reserved and busy ports are skipped")
+expect(ServiceCatalog.availablePort(from: 3306, reserved: [], inUse: { _ in true }) == nil, "no free port is reported")
+expect(LocalServices.all.allSatisfy { service in service.ports.allSatisfy { service.endpoint.contains("\($0)") } },
+       "every local service shows all of its ports")
+expect(!ServiceCatalog.install(ServiceCatalog.offer("php")!, version: "8.4;rm").ok, "unlisted versions are refused")
+let catalogState = ServiceCatalog.State(installed: ["php": ["8.4"], "mysql": ["8.4.2"], "mailpit": []], homebrew: true)
+expect(catalogState.isInstalled(ServiceCatalog.offer("php")!, version: "8.4"), "an installed PHP version is marked")
+expect(!catalogState.isInstalled(ServiceCatalog.offer("php")!, version: "8.3"), "another PHP version can be added")
+expect(!catalogState.isInstalled(ServiceCatalog.offer("mysql")!, version: "8.4.2"), "a second MySQL can be added")
+expect(catalogState.isInstalled(ServiceCatalog.offer("mailpit")!, version: nil), "an added service is marked")
+expectEqual(NodeManager.parseLatestLTS(Data(#"[{"version":"v27.0.0-alpha.0","lts":false},{"version":"v26.15.1","lts":"Kr"}]"#.utf8)),
+            "26.15.1", "the newest LTS release is chosen")
+expect(NodeManager.parseLatestLTS(Data("<html>".utf8)) == nil, "a bad release list is refused")
+for service in LocalServices.all {
+    let arguments = service.arguments(service.markerPath, service.dataDir.path)
+    expect(arguments.contains(service.markerPath), "\(service.id) can be recognised by its data path")
+    expect(!arguments.contains { $0.contains("0.0.0.0") } && arguments.contains { $0.contains("127.0.0.1") },
+           "\(service.id) listens on loopback only")
+}
+expect(LocalServices.added().isEmpty, "nothing is added by default")
+
 for invalid in ["8..4", ".8.4", "8.4.", "8.4/../../", "8.4;touch", "８.４"] {
     expect(PHPInstaller.normalize(invalid) == nil, "reject malformed PHP version \(invalid)")
 }

@@ -35,6 +35,7 @@ Optional checks, each isolated from your real setup:
 ./scripts/test-database-accounts.sh     # needs real PostgreSQL/MySQL binaries
 python3 scripts/test-daemon.py          # daemon socket protocol
 python3 scripts/test-node-install.py
+./scripts/test-local-services.sh        # part of check.sh; skipped if a port is busy
 ```
 
 Run `./scripts/check.sh` before opening a pull request. If you changed anything users
@@ -53,6 +54,15 @@ in-memory fixtures, asserts each capture contains content, and writes the PNGs t
 README references. It never reads your databases or sites. If you change the layout,
 regenerate the images and include them in the same commit. Keep fixture data neutral
 — no real usernames, hostnames or project names.
+
+## Adding a service
+
+Anything that is one Homebrew formula and one loopback process is a single entry in
+`LocalServices.all` (`Sources/DevBoxCore/LocalServices.swift`). The Add Service sheet,
+Services page, menu bar panel, startup settings and `devboxctl service` all read that
+list. Bind to `127.0.0.1` and pass the `marker` path as its own argument: DevBox uses it
+to recognise the process it started. Other kinds of installs go in
+`ServiceCatalog.swift`.
 
 ## Code conventions
 

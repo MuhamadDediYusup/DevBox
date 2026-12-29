@@ -21,6 +21,18 @@ public enum RuntimeInstaller {
                    options: .regularExpression) != nil
     }
 
+    /// `formula` must come from DevBox's own catalog, never from user input.
+    static func brewInstall(_ formula: String) -> OperationResult {
+        let brew = "\(BrewReader.prefix)/bin/brew"
+        guard FileManager.default.isExecutableFile(atPath: brew) else {
+            return .failure("Homebrew is required. Install it from https://brew.sh, then try again.")
+        }
+        let response = Command.run(brew, ["install", "--formula", formula], timeout: 1800)
+        BrewReader.invalidateCache()
+        return response.ok ? .success("Installed \(formula)")
+            : .failure("brew install \(formula) failed: \(response.trimmed.suffix(600))")
+    }
+
     public static func install(_ package: String, update: Bool = false) -> OperationResult {
         guard isAllowedPackage(package) else { return .failure("Unsupported runtime package") }
         if package.hasPrefix("php@") {

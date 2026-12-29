@@ -83,6 +83,7 @@ devboxctl share <site-or-proxy>          # temporary public URL
 devboxctl php list | use <v> | pin <site> <v|none> | status <v> | install <v>
 devboxctl nginx list | use <build> | update | config [--edit]
 devboxctl node list | install <v> | use <v> | pin <site> <v|none>
+devboxctl service list | add <id> [version] | start|stop|remove <id>
 devboxctl service start-all|stop-all | doctor [--full] | tld [<tld>]
 ```
 
@@ -128,6 +129,8 @@ work remotely. See
 - Instances: `~/Library/Application Support/DevBox/instances.json`
 - Runtime, config, CA, certificates and logs:
   `~/Library/Application Support/DevBox` (override with `DEVBOX_HOME`)
+- Mailpit, Meilisearch and Memcached data and logs:
+  `~/Library/Application Support/DevBox/services/<id>`
 - Downloaded engines: `/Users/Shared/DBngin/<kind>/<version>`
 
 ## Known limits
