@@ -164,6 +164,7 @@ public final class NodeProjectRunner {
         let route = NodeProjectRoute(path: site.path, port: port, instance: UUID().uuidString)
         WebRuntime.ensureDirs()
         let log = WebRuntime.logDir.appendingPathComponent("node-\(site.name).log")
+        LogRotation.rotateIfNeeded(log.path)
         let result = spawn(executable: executable, arguments: arguments, directory: site.path,
                            port: port, paths: paths, log: log)
         guard case .success(let pid) = result else {

@@ -1021,6 +1021,8 @@ if let pool = try? String(contentsOfFile: fakePHP85.poolConfPath, encoding: .utf
     expect(pool.contains("pm = ondemand"), "php pool spawns workers on demand")
     expect(pool.contains("pm.process_idle_timeout = 10s"), "idle php workers exit after 10s")
     expect(pool.contains("pm.max_requests = 500"), "php workers recycle after 500 requests")
+    expect(pool.contains("request_terminate_timeout_track_finished = yes"),
+           "the request limit also covers work after fastcgi_finish_request")
     expect(!pool.contains("pm.start_servers"), "ondemand pool has no spare-server settings")
 } else {
     expect(false, "pool conf readable after write")

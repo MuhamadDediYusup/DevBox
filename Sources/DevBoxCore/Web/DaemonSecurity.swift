@@ -229,7 +229,7 @@ public enum LogRotation {
     /// non-regular files are refused so a root caller never follows a link.
     /// Returns true when a rotation happened. Missing files are a no-op.
     @discardableResult
-    public static func rotateIfNeeded(_ path: String, maxBytes: Int) -> Bool {
+    public static func rotateIfNeeded(_ path: String, maxBytes: Int = 5 * 1024 * 1024) -> Bool {
         guard maxBytes > 0 else { return false }
         let fd = open(path, O_RDWR | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { return false }

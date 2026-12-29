@@ -310,6 +310,9 @@ enum EngineProcess {
         }
 
         let basedir = binDir.deletingLastPathComponent()
+        for log in ["redis.log", "mysqld.log", "postgres.log"] {
+            LogRotation.rotateIfNeeded(dataDir.appendingPathComponent(log).path)
+        }
 
         switch kind {
         case .redis:
