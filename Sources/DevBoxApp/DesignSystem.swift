@@ -1484,6 +1484,22 @@ extension DS {
         view.layer?.add(spring("transform.translation.x", from: fromRight ? 18 : -18), forKey: "devbox.slide")
     }
 
+    /// Solid capsule for the menu bar: white with black text on a dark bar, the
+    /// reverse on a light one.
+    static func menuBarPill(_ text: String) -> NSImage {
+        let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        let textSize = (text as NSString).size(withAttributes: [.font: font])
+        let size = NSSize(width: ceil(textSize.width) + 16, height: 18)
+        return NSImage(size: size, flipped: false) { rect in
+            let dark = NSAppearance.currentDrawing().bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            (dark ? NSColor.white : .black).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2).fill()
+            (text as NSString).draw(at: NSPoint(x: 8, y: (rect.height - textSize.height) / 2),
+                                    withAttributes: [.font: font, .foregroundColor: dark ? NSColor.black : .white])
+            return true
+        }
+    }
+
     static func pulse(_ layer: CALayer?) {
         guard let layer, !reduceMotion else { return }
         let ring = CALayer()

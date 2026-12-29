@@ -60,7 +60,7 @@ final class DevBoxApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopove
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         configureMainMenu()
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
 
         if let button = statusItem.button {
             updateStatusItemIcon()
@@ -185,7 +185,8 @@ final class DevBoxApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopove
     }
 
     /// Runs the 5 s poll only while the menu, popover or main window is on
-    /// screen; an idle tray app keeps no timer at all.
+    /// screen; an idle tray app keeps no timer at all. The menu bar count then
+    /// follows DevBox's own operations and the next time something is opened.
     func startPolling() {
         dispatchPrecondition(condition: .onQueue(.main))
         // Screens asleep / session inactive / app hidden override any stale
@@ -317,13 +318,38 @@ final class DevBoxApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopove
     }
 
     private func updateStatusItemIcon() {
-        let runningCount = inventory.filter { $0.isRunning }.count
-        if let image = NSImage(systemSymbolName: "shippingbox.fill", accessibilityDescription: "DevBox") ?? DS.logoImage("logo") {
-            image.isTemplate = true
-            statusItem.button?.image = image
-            statusItem.button?.imagePosition = .imageOnly
+        guard let button = statusItem.button else { return }
+        button.layer?.removeAnimation(forKey: "devbox.stopping")
+        if shuttingDown {
+            button.title = ""
+            button.image = DS.menuBarPill("Stopping…")
+            button.imagePosition = .imageOnly
+            button.setAccessibilityLabel("DevBox, stopping services")
+            guard !DS.reduceMotion else { return }
+            button.wantsLayer = true
+            let breathe = CABasicAnimation(keyPath: "opacity")
+            breathe.toValue = 0.55
+            breathe.duration = 0.8
+            breathe.autoreverses = true
+            breathe.repeatCount = .infinity
+            breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            button.layer?.add(breathe, forKey: "devbox.stopping")
+            return
         }
-        statusItem.button?.setAccessibilityLabel("DevBox, \(runningCount) databases running")
+        let count = WebStateMonitor.shared.current?.runningCount(inventory: inventory)
+            ?? inventory.filter(\.isRunning).count
+        if let image = DS.logoImage("logo") ?? NSImage(systemSymbolName: "shippingbox.fill", accessibilityDescription: "DevBox") {
+            image.size = NSSize(width: 17, height: 17)
+            image.isTemplate = true
+            button.image = image
+        }
+        button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        button.title = count > 0 ? " \(count)" : ""
+        button.imagePosition = count > 0 ? .imageLeading : .imageOnly
+        button.imageHugsTitle = true
+        let summary = count == 1 ? "1 service running" : "\(count) services running"
+        button.toolTip = "DevBox: \(summary)"
+        button.setAccessibilityLabel("DevBox, \(summary)")
     }
 
     // MARK: - State
@@ -360,7 +386,6 @@ final class DevBoxApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopove
         let changed = fresh != inventory || availability != engineAvailability
         inventory = fresh
         engineAvailability = availability
-        if changed { updateStatusItemIcon() }
         if changed || announce { postState() }
     }
 
@@ -380,6 +405,7 @@ final class DevBoxApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopove
     }
 
     private func renderState() {
+        updateStatusItemIcon()
         NotificationCenter.default.post(name: .devboxStateDidChange, object: nil)
         if popover?.isShown == true {
             trayController.render()
@@ -670,7 +696,10 @@ final class DevBoxApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopove
         shuttingDown = true
         pollTimer?.invalidate()
         pollTimer = nil
-        statusItem.button?.setAccessibilityLabel("DevBox, stopping services")
+        popover?.performClose(nil)
+        // Nothing in the windows works while quitting; the menu bar pill reports progress.
+        sender.hide(nil)
+        updateStatusItemIcon()
         ServiceOperations.shutdown {
             let result = ServiceOrchestrator.stopAll()
             DispatchQueue.main.async {
@@ -696,6 +725,7 @@ final class DevBoxApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopove
         updateStatusItemIcon()
         startPolling()
         sender.reply(toApplicationShouldTerminate: false)
+        sender.unhide(nil)
         presentError("DevBox is still open", reason)
         reload(forceFresh: true)
     }
