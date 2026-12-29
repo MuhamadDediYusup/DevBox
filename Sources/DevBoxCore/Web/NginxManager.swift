@@ -34,13 +34,31 @@ public enum NginxManager {
     }
 
     /// `nginx -v` → "nginx version: nginx/1.25.5". One short spawn per candidate.
+    /// The answer is kept until the file changes.
     public static func version(of path: String) -> String {
+        var st = stat()
+        let fingerprint = stat(path, &st) == 0
+            ? "\(st.st_ino)|\(st.st_size)|\(st.st_mtimespec.tv_sec).\(st.st_mtimespec.tv_nsec)|\(st.st_ctimespec.tv_sec)" : nil
+        versionLock.lock()
+        let known = versions[path]
+        versionLock.unlock()
+        if let fingerprint, let known, known.fingerprint == fingerprint { return known.version }
+
         let result = Command.run(path, ["-v"], timeout: 10)
-        if let range = result.output.range(of: #"nginx/(\d+\.\d+\.\d+)"#, options: .regularExpression) {
-            return String(result.output[range]).replacingOccurrences(of: "nginx/", with: "")
+        guard let range = result.output.range(of: #"nginx/(\d+\.\d+\.\d+)"#, options: .regularExpression) else {
+            return "unknown"
         }
-        return "unknown"
+        let version = String(result.output[range]).replacingOccurrences(of: "nginx/", with: "")
+        if let fingerprint {
+            versionLock.lock()
+            versions[path] = (fingerprint, version)
+            versionLock.unlock()
+        }
+        return version
     }
+
+    private static var versions: [String: (fingerprint: String, version: String)] = [:]
+    private static let versionLock = NSLock()
 
     /// Every nginx binary on the machine, best candidate first.
     public static func candidates() -> [NginxBinary] {
