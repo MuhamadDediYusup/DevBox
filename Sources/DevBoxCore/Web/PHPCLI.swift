@@ -26,9 +26,10 @@ extension PHPManager {
             let have = available.map(\.version).joined(separator: ", ")
             return .failure("PHP \(version) is not installed. Installed: \(have.isEmpty ? "(none)" : have)")
         }
-        var settings = WebSettings.load()
+        let previous = WebSettings.load()
+        var settings = previous
         settings.defaultPHP = version
-        guard settings.save() else { return .failure("couldn't save webserver.json") }
+        guard settings.save(replacing: previous) else { return .failure("couldn't save webserver.json") }
         let synced = syncCLILinks(settings: settings, available: available)
         guard synced.ok else { return .failure("Default PHP is now \(version), but terminal links failed: \(synced.message)") }
         return .success("Default PHP is now \(version)")

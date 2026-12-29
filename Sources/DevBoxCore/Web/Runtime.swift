@@ -214,10 +214,7 @@ public struct WebSettings: Codable, Equatable {
     }
 
     public static func isValidDNSSettings(tld: String, loopback: String) -> Bool {
-        let validTLD = tld.utf8.count <= 63
-            && tld.range(of: #"^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$"#,
-                        options: .regularExpression) != nil
-        return validTLD && loopback == "127.0.0.1"
+        DaemonValidation.isValidTLD(tld) && !tld.hasSuffix("-") && loopback == "127.0.0.1"
     }
 
     public static func isValidSettings(tld: String, loopback: String,
@@ -243,7 +240,7 @@ public struct WebSettings: Codable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        tld = try container.decodeIfPresent(String.self, forKey: .tld) ?? "test"
+        tld = try container.decodeIfPresent(String.self, forKey: .tld)?.lowercased() ?? "test"
         loopback = try container.decodeIfPresent(String.self, forKey: .loopback) ?? "127.0.0.1"
         httpPort = try container.decodeIfPresent(Int.self, forKey: .httpPort) ?? 80
         httpsPort = try container.decodeIfPresent(Int.self, forKey: .httpsPort) ?? 443
@@ -273,8 +270,10 @@ public struct WebSettings: Codable, Equatable {
         return settings
     }
 
+    /// Pass the value these edits started from as `expected`: when another
+    /// process saved in the meantime nothing is written, so its change survives.
     @discardableResult
-    public func save() -> Bool {
+    public func save(replacing expected: WebSettings? = nil) -> Bool {
         do {
             try FileManager.default.createDirectory(at: WebRuntime.root, withIntermediateDirectories: true)
         } catch {
@@ -302,6 +301,10 @@ public struct WebSettings: Codable, Equatable {
                     return false
                 }
             }
+            if let expected, Self.load() != expected {
+                fputs("DevBox: web settings were changed by another process; try again\n", stderr)
+                return false
+            }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(self).write(to: WebRuntime.settingsURL, options: .atomic)
@@ -320,7 +323,7 @@ public struct WebSettings: Codable, Equatable {
 
         if let data = try? Data(contentsOf: WebRuntime.herdValetConfig),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            if let tld = json["tld"] as? String, !tld.isEmpty { settings.tld = tld }
+            if let tld = json["tld"] as? String, !tld.isEmpty { settings.tld = tld.lowercased() }
             if let loopback = json["loopback"] as? String, !loopback.isEmpty {
                 settings.loopback = loopback
             }

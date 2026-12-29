@@ -153,8 +153,8 @@ func printSites() {
     }
 }
 
-func saveSettings(_ settings: WebSettings, _ message: String) {
-    guard settings.save() else { print("could not save settings"); exit(1) }
+func saveSettings(_ settings: WebSettings, replacing original: WebSettings, _ message: String) {
+    guard settings.save(replacing: original) else { print("could not save settings"); exit(1) }
     print(message)
     // Pins, links and parked paths feed the terminal `php` wrapper's map.
     let cli = PHPManager.syncCLILinks(settings: settings)
@@ -221,7 +221,8 @@ if args.first == "serve" {
         var updated = settings
         updated.httpPort = http
         updated.httpsPort = https
-        guard updated.save() else { print("could not save settings"); exit(1) }
+        if let error = updated.validationError() { print(error); exit(1) }
+        guard updated.save(replacing: settings) else { print("could not save settings"); exit(1) }
         print("ports are now \(http)/\(https)")
         let reload = WebServer.reload(updated)
         if !reload.ok { print("(reload: \(reload.message))") }
@@ -257,7 +258,8 @@ if args.first == "serve" {
 }
 
 if args.first == "site" {
-    var settings = WebSettings.load()
+    let original = WebSettings.load()
+    var settings = original
     let action = args.count > 1 ? args[1] : "list"
     switch action {
     case "list":
@@ -267,13 +269,13 @@ if args.first == "site" {
         let path = args.count > 2 ? args[2] : FileManager.default.currentDirectoryPath
         let result = SiteManager.park(path, settings: &settings)
         guard result.ok else { print(result.message); exit(1) }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     case "unpark":
         guard args.count > 2 else { usage() }
         let result = SiteManager.unpark(args[2], settings: &settings)
         guard result.ok else { print(result.message); exit(1) }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     case "link":
         let cwd = FileManager.default.currentDirectoryPath
@@ -281,13 +283,13 @@ if args.first == "site" {
         let name = args.count > 2 ? args[2] : (path as NSString).lastPathComponent
         let result = SiteManager.link(name: name, path: path, settings: &settings)
         guard result.ok else { print(result.message); exit(1) }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     case "unlink":
         guard args.count > 2 else { usage() }
         let result = SiteManager.unlink(name: args[2], settings: &settings)
         guard result.ok else { print(result.message); exit(1) }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     case "secure":
         guard args.count > 2 else { usage() }
@@ -304,7 +306,7 @@ if args.first == "site" {
         } else {
             ViteSupport.unpublish(host: host)
         }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     case "vite":
         guard args.count > 2 else { usage() }
@@ -318,13 +320,13 @@ if args.first == "site" {
         guard args.count > 3 else { usage() }
         let result = SiteManager.alias(site: args[2], name: args[3], settings: &settings)
         guard result.ok else { print(result.message); exit(1) }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     case "unalias":
         guard args.count > 2 else { usage() }
         let result = SiteManager.unalias(name: args[2], settings: &settings)
         guard result.ok else { print(result.message); exit(1) }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     case "isolate":
         guard args.count > 2 else { usage() }
@@ -344,7 +346,7 @@ if args.first == "site" {
         }
         let result = SiteManager.isolate(site: site, php: version, settings: &settings)
         guard result.ok else { print(result.message); exit(1) }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     default:
         usage()
@@ -376,7 +378,8 @@ if args.first == "shell" {
 }
 
 if args.first == "php" {
-    var settings = WebSettings.load()
+    let original = WebSettings.load()
+    var settings = original
     let action = args.count > 1 ? args[1] : "list"
     let php = PHPManager.installed()
     switch action {
@@ -408,7 +411,7 @@ if args.first == "php" {
         let version = args[3] == "none" ? nil : args[3]
         let result = SiteManager.pin(name: args[2], php: version, settings: &settings)
         guard result.ok else { print(result.message); exit(1) }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     case "start", "stop", "restart":
         guard args.count > 2 else { usage() }
@@ -487,22 +490,23 @@ if args.first == "php" {
 }
 
 if args.first == "tld" {
-    var settings = WebSettings.load()
+    let original = WebSettings.load()
+    var settings = original
     guard args.count > 1 else { print(settings.tld); exit(0) }
-    let tld = args[1].trimmingCharacters(in: CharacterSet(charactersIn: "."))
-    guard !tld.isEmpty,
-          tld.range(of: #"^[a-zA-Z0-9][a-zA-Z0-9.-]*$"#, options: .regularExpression) != nil else {
+    let tld = args[1].trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+    settings.tld = tld
+    guard settings.validationError() == nil else {
         print("invalid tld: \(args[1])")
         exit(1)
     }
-    settings.tld = tld
-    saveSettings(settings, "tld is now .\(tld)")
+    saveSettings(settings, replacing: original, "tld is now .\(tld)")
     print("note: \(DNSConfig.resolverPath(tld: tld)) must point at \(settings.loopback)")
     exit(0)
 }
 
 if args.first == "proxy" {
-    var settings = WebSettings.load()
+    let original = WebSettings.load()
+    var settings = original
     let action = args.count > 1 ? args[1] : "list"
     switch action {
     case "list":
@@ -516,13 +520,13 @@ if args.first == "proxy" {
         guard args.count > 3, let port = Int(args[3]) else { usage() }
         let result = ProxyManager.add(name: args[2], port: port, settings: &settings)
         guard result.ok else { print(result.message); exit(1) }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     case "remove", "rm":
         guard args.count > 2 else { usage() }
         let result = ProxyManager.remove(name: args[2], settings: &settings)
         guard result.ok else { print(result.message); exit(1) }
-        saveSettings(settings, result.message)
+        saveSettings(settings, replacing: original, result.message)
         exit(0)
     default:
         usage()
@@ -699,11 +703,12 @@ if args.first == "migrate" {
         print("\(count) PHP binary file(s) in \(WebRuntime.runtimeDir.path)/php")
         exit(report.ok ? 0 : 1)
     case "sites":
-        var settings = WebSettings.load()
+        let original = WebSettings.load()
+        var settings = original
         let report = Migration.adoptSites(settings: &settings)
         print(report.summary)
         guard report.ok else { exit(1) }
-        guard settings.save() else { print("could not save settings"); exit(1) }
+        guard settings.save(replacing: original) else { print("could not save settings"); exit(1) }
         let cliSync = PHPManager.syncCLILinks(settings: settings)
         if !cliSync.ok { print("(php cli: \(cliSync.message))") }
         print("\nParked paths now:")
@@ -724,14 +729,15 @@ if args.first == "migrate" {
         print("Copying PHP builds and configs (this takes a moment)…")
         Migration.adoptPHP(into: &report) { print("  \($0)") }
         Migration.adoptPHPConfigs(into: &report)
-        var settings = WebSettings.load()
+        let original = WebSettings.load()
+        var settings = original
         print("Adopting sites out of Herd's config…")
         let siteReport = Migration.adoptSites(settings: &settings)
         for line in siteReport.copied { print("  ✓ \(line)") }
         for line in siteReport.skipped { print("  ○ \(line)") }
         for line in siteReport.failed { print("  ✗ \(line)") }
         guard siteReport.ok else { exit(1) }
-        guard settings.save() else { print("could not save settings"); exit(1) }
+        guard settings.save(replacing: original) else { print("could not save settings"); exit(1) }
         let cliSync = PHPManager.syncCLILinks(settings: settings)
         if !cliSync.ok { print("(php cli: \(cliSync.message))") }
         let configResult = WebServer.writeConfigs(settings)

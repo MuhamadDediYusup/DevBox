@@ -74,10 +74,10 @@ enum WebUIAction {
     }
 
     static func saveSiteSettings(_ updated: WebSettings, previous: WebSettings) -> OperationResult {
-        guard updated.save() else { return .failure("Couldn't save site settings.") }
+        guard updated.save(replacing: previous) else { return .failure("Couldn't save site settings.") }
         let result = WebServer.reload(updated)
         guard result.ok else {
-            guard WebSettings.load() == updated, previous.save(), WebServer.reload(previous).ok else {
+            guard previous.save(replacing: updated), WebServer.reload(previous).ok else {
                 return .failure("\(result.message) Could not fully restore the previous settings.")
             }
             return .failure("\(result.message) Previous settings restored.")
@@ -449,7 +449,8 @@ final class SitesTabController: NSViewController, PageAccessoryProviding {
     func toggleSecure(site: Site) {
         let on = !site.secured
         WebUIAction.run({
-            var updated = WebSettings.load()
+            let previous = WebSettings.load()
+            var updated = previous
             let result = SiteManager.secure(name: site.name, on: on, settings: &updated)
             guard result.ok else { return result }
             if on {
@@ -459,7 +460,7 @@ final class SitesTabController: NSViewController, PageAccessoryProviding {
             } else {
                 ViteSupport.unpublish(host: site.host)
             }
-            guard updated.save() else { return .failure("Couldn't save HTTPS settings") }
+            guard updated.save(replacing: previous) else { return .failure("Couldn't save HTTPS settings") }
             return WebServer.reload(updated)
         }, onFinish: { result in
             if result.ok { ToastHUD.show(message: on ? "HTTPS enabled" : "HTTPS disabled", in: self.view) }
@@ -470,10 +471,11 @@ final class SitesTabController: NSViewController, PageAccessoryProviding {
 
     func changePHP(site: Site, version: String?) {
         WebUIAction.run({
-            var updated = WebSettings.load()
+            let previous = WebSettings.load()
+            var updated = previous
             let result = SiteManager.pin(name: site.name, php: version, settings: &updated)
             guard result.ok else { return result }
-            guard updated.save() else { return .failure("Couldn't save the site's PHP version") }
+            guard updated.save(replacing: previous) else { return .failure("Couldn't save the site's PHP version") }
             PHPManager.syncCLILinks(settings: updated) // terminal php follows pins/links
             return WebServer.reload(updated)
         }, onFinish: { result in

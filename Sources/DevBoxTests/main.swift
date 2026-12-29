@@ -354,6 +354,21 @@ do {
     try? FileManager.default.removeItem(at: WebRuntime.settingsURL)
 }
 
+do {
+    let base = WebSettings(defaultPHP: "8.3")
+    expect(base.save(), "save baseline settings")
+    var first = base; first.proxies["first"] = 5173
+    var second = base; second.proxies["second"] = 5174
+    expect(first.save(replacing: base), "first concurrent writer wins")
+    expect(!second.save(replacing: base), "stale writer is refused")
+    expectEqual(WebSettings.load(), first, "the first writer's change survives")
+    try? FileManager.default.removeItem(at: WebRuntime.settingsURL)
+}
+for tld in ["test", "my-dev1"] { expect(WebSettings.isValidDNSSettings(tld: tld, loopback: "127.0.0.1"), "tld \(tld) ok") }
+for tld in ["1test", "Test", "a.b", "dev-", ""] {
+    expect(!WebSettings.isValidDNSSettings(tld: tld, loopback: "127.0.0.1"), "tld \(tld) matches the helper's refusal")
+}
+
 expect(EngineInstaller.install(EngineVersion(kind: .redis, version: "99.99.99"))
        .contains("verified catalog"), "installer rejects versions outside its catalog")
 expect(!TLSManager.issue(for: "../escape").ok, "certificate issuance rejects path-like host names")

@@ -141,14 +141,14 @@ public enum WebServer {
         if phpChanged && !PHPManager.installed().contains(where: { $0.version == defaultPHP }) {
             return .failure("PHP \(defaultPHP) is no longer installed.")
         }
-        guard updated.save() else { return .failure("Couldn't save web settings.") }
+        guard updated.save(replacing: previous) else { return .failure("Couldn't save web settings.") }
         var result = apply(updated)
         if result.ok && phpChanged { result = PHPManager.syncCLILinks(settings: updated) }
         if result.ok { return .success("Web settings saved · HTTP \(http) · HTTPS \(https)") }
 
         // A failed config test leaves nginx serving its previous configuration.
         // Restore the generated files as well so the next start stays consistent.
-        guard WebSettings.load() == updated, previous.save(), apply(previous).ok else {
+        guard previous.save(replacing: updated), apply(previous).ok else {
             return .failure("\(result.message) Could not fully restore the previous configuration.")
         }
         return .failure("\(result.message) Previous settings restored.")
