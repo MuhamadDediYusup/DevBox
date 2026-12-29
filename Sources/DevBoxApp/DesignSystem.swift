@@ -858,6 +858,12 @@ extension DS {
         button(title: title, symbol: symbol, size: .regular, target: target, action: action)
     }
 
+    static func updateButton(target: AnyObject?, action: Selector) -> NSButton {
+        let b = button(title: "Update", target: target, action: action)
+        b.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return b
+    }
+
     static func iconButton(_ symbol: String, toolTip: String, target: AnyObject?, action: Selector) -> NSButton {
         let b = DSIconButton()
         b.target = target

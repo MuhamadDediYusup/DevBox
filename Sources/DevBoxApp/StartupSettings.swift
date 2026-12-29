@@ -86,12 +86,6 @@ final class StartupSettingsController: NSViewController {
     private let status = InlineStatusView()
     private let contentArea = NSView()
     private var panes: [NSView] = []
-    private let packages = NSComboBox()
-    private let phpDefault = NSPopUpButton()
-    private let nginxDefault = NSPopUpButton()
-    private let nodeDefault = NSPopUpButton()
-    private var nginxPaths: [String] = []
-    private let nodeVersion = NSTextField()
     private var busy = false
     private var refreshing = false
     private var changingLogin = false
@@ -105,12 +99,12 @@ final class StartupSettingsController: NSViewController {
     private lazy var recommendedButton = button("Use Recommended", #selector(useRecommendedStartup))
     private lazy var clearButton = button("Clear", #selector(clearStartupSelection))
 
-    private lazy var navigation = PageTabBar(titles: ["General", "Startup", "Runtimes"], style: .filter,
+    private lazy var navigation = PageTabBar(titles: ["General", "Startup"], style: .filter,
                                              target: self, action: #selector(sectionChanged(_:)))
 
     override func loadView() {
         let root = NSView()
-        panes = [generalView(), startupView(), runtimeView()]
+        panes = [generalView(), startupView()]
 
         navigation.setAccessibilityLabel("Settings section")
 
@@ -432,53 +426,6 @@ final class StartupSettingsController: NSViewController {
         ])
     }
 
-    private func runtimeView() -> NSView {
-        packages.isEditable = true
-        packages.placeholderString = "php@8.4, postgresql@17, nginx…"
-        packages.setAccessibilityLabel("Homebrew package")
-        nodeVersion.placeholderString = "22.20.0"
-        nodeVersion.setAccessibilityLabel("Node.js version")
-        nodeVersion.widthAnchor.constraint(equalToConstant: 130).isActive = true
-        for (popup, action) in [(phpDefault, #selector(usePHP)), (nginxDefault, #selector(useNginx)),
-                                (nodeDefault, #selector(useNode))] {
-            popup.target = self
-            popup.action = action
-            popup.widthAnchor.constraint(equalToConstant: 180).isActive = true
-            actionButtons.append(popup)
-        }
-
-        let packageButtons = hstack([
-            button("Load Versions", #selector(refreshPackages)),
-            button("Install", #selector(installPackage)),
-            button("Update", #selector(updatePackage)),
-        ])
-        let packageControls = NSStackView(views: [packages, packageButtons])
-        packageControls.orientation = .vertical
-        packageControls.alignment = .leading
-        packageControls.spacing = 10
-        packages.widthAnchor.constraint(equalTo: packageControls.widthAnchor).isActive = true
-
-        return pane([
-            section("Defaults", [card([
-                row("chevron.left.forwardslash.chevron.right", "PHP",
-                    "Used in Terminal and by sites without their own version.", phpDefault),
-                row("hexagon.fill", "Node.js", "Used in Terminal and by Node projects.", nodeDefault),
-                row("server.rack", "nginx", "Serves your .test sites.", nginxDefault),
-            ])]),
-            section("Add", [card([
-                row("plus.circle.fill", "Services and languages",
-                    "Databases, PHP, Node.js, Mailpit and more, in one click.",
-                    button("Add Service…", #selector(addService))),
-            ])]),
-            section("Specific versions", [card([
-                row("hexagon.fill", "Node.js version", "Enter a full version number.",
-                    hstack([nodeVersion, button("Install", #selector(installNode))])),
-                row("shippingbox.fill", "Homebrew package", "Install or update one PHP, database or nginx version.", nil),
-                padded(packageControls),
-            ])], footer: "A new database version does not upgrade existing databases. Create a new database to use it."),
-        ])
-    }
-
     // MARK: State
 
     func refresh() {
@@ -510,10 +457,7 @@ final class StartupSettingsController: NSViewController {
             let current = WebSettings.load()
             let recommended = PHPManager.effectiveDefault(current, available: php)
             let databases = DBInventory.all(forceFresh: true)
-            let nginx = NginxManager.candidates()
             let localServices = LocalServices.added()
-            let node = NodeManager.installed().map(\.version)
-            let currentNode = NodeManager.defaultVersion()
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.recommendedPHPVersion = recommended
@@ -531,27 +475,7 @@ final class StartupSettingsController: NSViewController {
                     self.addServiceListView(self.serviceChoice(toggle, symbol: "chevron.left.forwardslash.chevron.right",
                                                                title: "PHP \(version.version)", detail: detail))
                 }
-                self.phpDefault.removeAllItems()
-                self.phpDefault.addItems(withTitles: php.map(\.version))
-                if php.isEmpty { self.phpDefault.addItem(withTitle: "Not installed") }
-                if let recommended { self.phpDefault.selectItem(withTitle: recommended) }
                 self.addServiceListView(self.serviceSectionLabel("Databases"))
-                self.nginxPaths = nginx.map(\.path)
-                self.nginxDefault.removeAllItems()
-                if nginx.isEmpty { self.nginxDefault.addItem(withTitle: "Not installed") }
-                for build in nginx {
-                    // addItem(withTitle:) drops an earlier item with the same title,
-                    // which would shift the rows away from nginxPaths.
-                    let item = NSMenuItem(title: build.label, action: nil, keyEquivalent: "")
-                    item.toolTip = build.path
-                    self.nginxDefault.menu?.addItem(item)
-                }
-                self.nodeDefault.removeAllItems()
-                if currentNode.map(node.contains) != true {
-                    self.nodeDefault.addItem(withTitle: node.isEmpty ? "Not installed" : "Choose a version")
-                }
-                self.nodeDefault.addItems(withTitles: node)
-                if let currentNode { self.nodeDefault.selectItem(withTitle: currentNode) }
                 if databases.isEmpty {
                     self.addServiceListView(self.emptyRow("No databases configured yet."))
                 }
@@ -575,9 +499,6 @@ final class StartupSettingsController: NSViewController {
                 }
                 self.refreshing = false
                 self.actionButtons.forEach { $0.isEnabled = true }
-                self.phpDefault.isEnabled = !php.isEmpty
-                self.nginxDefault.isEnabled = !nginx.isEmpty
-                self.nodeDefault.isEnabled = !node.isEmpty
                 self.login.isEnabled = !self.changingLogin
                 self.startOnOpen.isEnabled = true
                 self.updateStartupControls()
@@ -719,60 +640,4 @@ final class StartupSettingsController: NSViewController {
     @objc private func repairSetup() { SetupAssistantController.shared.present() }
 
     @objc private func openLoginSettings() { SMAppService.openSystemSettingsLoginItems() }
-
-    @objc private func refreshPackages() {
-        run {
-            let response = RuntimeInstaller.availablePackages()
-            DispatchQueue.main.async {
-                self.packages.removeAllItems()
-                self.packages.addItems(withObjectValues: response.packages)
-            }
-            return response.result
-        }
-    }
-
-    @objc private func installPackage() { changePackage(update: false) }
-    @objc private func updatePackage() { changePackage(update: true) }
-    private func changePackage(update: Bool) {
-        let package = packages.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        run {
-            if package == "nginx" { return NginxManager.update(settings: WebSettings.load()) }
-            return RuntimeInstaller.install(package, update: update)
-        }
-    }
-
-    @objc private func usePHP() {
-        guard let version = phpDefault.titleOfSelectedItem else { return }
-        run {
-            // Saves webserver.json and repoints the terminal `php` shims.
-            let cli = PHPManager.useCLI(version: version)
-            guard cli.ok else { return cli }
-            let settings = WebSettings.load()
-            if WebServer.status(settings).nginxRunning {
-                let started = PHPManager.installed().first { $0.version == version }.map { PHPManager.start($0) }
-                if let started, !started.ok { return started }
-                return WebServer.reload(settings)
-            }
-            return .success("Default PHP is now \(version)")
-        }
-    }
-
-    @objc private func useNginx() {
-        let index = nginxDefault.indexOfSelectedItem
-        guard nginxPaths.indices.contains(index) else { return }
-        let path = nginxPaths[index]
-        run { NginxManager.use(path, settings: WebSettings.load()) }
-    }
-    @objc private func installNode() {
-        let version = nodeVersion.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        run { NodeManager.install(version) }
-    }
-    @objc private func addService() {
-        guard let window = view.window else { return }
-        AddServiceSheet.present(on: window)
-    }
-    @objc private func useNode() {
-        guard let version = nodeDefault.titleOfSelectedItem, NodeManager.isVersion(version) else { return }
-        run { NodeManager.use(version) }
-    }
 }

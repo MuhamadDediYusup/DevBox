@@ -15,6 +15,9 @@ final class WebStateMonitor {
         let php: [PHPVersion]
         let nginxVersion: String
         let localServices: [LocalServices.Status]
+        let brewServices: [BrewService]
+        /// Newer versions by Services row, from the stored check.
+        let updates: [String: String]
     }
 
     static let shared = WebStateMonitor()
@@ -43,9 +46,13 @@ final class WebStateMonitor {
             let sites = scanSites ? SiteManager.all(settings) : (previous?.sites ?? [])
             let status = WebServer.status(settings, phpVersions: php, siteCount: sites.count, probePHP: false)
             let nginx = NginxManager.candidatesCached(maxAge: maxAge).first?.version ?? "-"
+            // Not DevBox's own services, so they are checked as rarely as sites.
+            let brew = scanSites ? BrewServices.statuses() : previous?.brewServices ?? []
+            let local = LocalServices.statuses()
             let snapshot = Snapshot(settings: settings, status: status, sites: sites,
                                     php: php, nginxVersion: nginx,
-                                    localServices: LocalServices.statuses())
+                                    localServices: local, brewServices: brew,
+                                    updates: UpdateChecker.updates(nginx: nginx, php: php, local: local, brew: brew))
             DispatchQueue.main.async {
                 self.inFlight = false
                 if scanSites { self.lastSiteScan = Date() }

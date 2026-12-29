@@ -7,13 +7,14 @@ extension Notification.Name {
 
 /// An operation currently in flight for one database row.
 enum PendingOp: String {
-    case starting, stopping, restarting, deleting
+    case starting, stopping, restarting, updating, deleting
 
     var label: String {
         switch self {
         case .starting: return "Starting"
         case .stopping: return "Stopping"
         case .restarting: return "Restarting"
+        case .updating: return "Updating"
         case .deleting: return "Deleting"
         }
     }
@@ -59,6 +60,7 @@ final class DevBoxApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopove
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        UpdateMonitor.automatic = true
         configureMainMenu()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
 
@@ -177,6 +179,7 @@ final class DevBoxApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopove
             entry("Databases", #selector(MainWindowController.showDatabasesPage(_:)), "1"),
             entry("Sites", #selector(MainWindowController.showSitesPage(_:)), "2"),
             entry("Services", #selector(MainWindowController.showServicesPage(_:)), "3"),
+            entry("Runtimes", #selector(MainWindowController.showRuntimesPage(_:)), "4"),
             NSMenuItem.separator(),
             entry("Refresh", #selector(MainWindowController.refreshAll(_:)), "r"),
             entry("Toggle Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]),
@@ -436,6 +439,8 @@ final class DevBoxApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopove
                 result = DBInventory.restart(db)
             case .deleting:
                 result = Self.delete(db)
+            case .updating:
+                result = .failure("Database engines are updated in Runtimes")
             }
 
             DispatchQueue.main.async {

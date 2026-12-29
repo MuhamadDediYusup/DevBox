@@ -4,13 +4,14 @@ import DevBoxCore
 // MARK: - Main Window
 
 enum MainWindowDestination: Int, CaseIterable {
-    case databases, sites, services, settings
+    case databases, sites, services, runtimes, settings
 
     var title: String {
         switch self {
         case .databases: return "Databases"
         case .sites: return "Sites"
         case .services: return "Services"
+        case .runtimes: return "Runtimes"
         case .settings: return "Settings"
         }
     }
@@ -320,6 +321,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case .databases: DevBoxApp.shared.reload(forceFresh: true)
         case .sites: container.sites.reload()
         case .services: container.services.reload()
+        case .runtimes: container.runtimes.reload()
         case .settings: container.settings.refresh()
         }
         sidebar.updateBadges()
@@ -342,6 +344,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     @objc func showDatabasesPage(_ sender: Any?) { sidebar.select(.databases) }
     @objc func showSitesPage(_ sender: Any?) { sidebar.select(.sites) }
     @objc func showServicesPage(_ sender: Any?) { sidebar.select(.services) }
+    @objc func showRuntimesPage(_ sender: Any?) { sidebar.select(.runtimes) }
     @objc func focusSearchField(_ sender: Any?) { container.focusSearch() }
     @objc func refreshAll(_ sender: Any?) { refreshClicked() }
     @objc func newInstance(_ sender: Any?) {
@@ -405,6 +408,11 @@ final class ContentContainerController: NSViewController, NSTextFieldDelegate {
     private(set) lazy var services: ServicesTabController = {
         let controller = ServicesTabController()
         controller.onResultCount = { [weak self] shown, total in self?.updateCount(.services, shown, total) }
+        return controller
+    }()
+    private(set) lazy var runtimes: RuntimesTabController = {
+        let controller = RuntimesTabController()
+        controller.onResultCount = { [weak self] shown, total in self?.updateCount(.runtimes, shown, total) }
         return controller
     }()
     private(set) lazy var settings = StartupSettingsController()
@@ -550,6 +558,7 @@ final class ContentContainerController: NSViewController, NSTextFieldDelegate {
         case .databases: databases.setFilterText(query)
         case .sites: sites.setFilterText(query)
         case .services: services.setFilterText(query)
+        case .runtimes: runtimes.setFilterText(query)
         case .settings: break
         }
     }
@@ -574,6 +583,7 @@ final class ContentContainerController: NSViewController, NSTextFieldDelegate {
         case .databases: target = databases
         case .sites: target = sites
         case .services: target = services
+        case .runtimes: target = runtimes
         case .settings: target = settings
         }
         let changed = destination != current
@@ -590,6 +600,8 @@ final class ContentContainerController: NSViewController, NSTextFieldDelegate {
             searchField.placeholderString = "Find a site"
         case .services:
             searchField.placeholderString = "Find a service"
+        case .runtimes:
+            searchField.placeholderString = "Find a tool or version"
         case .settings: break
         }
 
@@ -651,6 +663,8 @@ final class ContentContainerController: NSViewController, NSTextFieldDelegate {
             sites.reload()
         case .services:
             services.reload()
+        case .runtimes:
+            runtimes.reload()
         case .settings:
             settings.refresh()
         }
@@ -691,6 +705,7 @@ final class SidebarController: NSViewController {
         add(item("Databases", "cylinder", .databases))
         add(item("Sites", "globe", .sites))
         add(item("Services", "server.rack", .services))
+        add(item("Runtimes", "square.stack.3d.up", .runtimes))
 
         // Bottom: hairline, Settings, status
         let bottom = NSStackView()
@@ -756,7 +771,7 @@ final class SidebarController: NSViewController {
         NotificationCenter.default.addObserver(self, selector: #selector(updateBadges),
                                                name: .devboxStateDidChange, object: nil)
         let saved = UserDefaults.standard.string(forKey: "DevBox.lastPage")
-        select(saved == "sites" ? .sites : saved == "services" ? .services : .databases)
+        select(saved == "sites" ? .sites : saved == "services" ? .services : saved == "runtimes" ? .runtimes : .databases)
         updateBadges()
     }
 
@@ -769,6 +784,7 @@ final class SidebarController: NSViewController {
         case .databases: key = "databases"
         case .sites: key = "sites"
         case .services: key = "services"
+        case .runtimes: key = "runtimes"
         case .settings: key = nil
         }
         if let key { UserDefaults.standard.set(key, forKey: "DevBox.lastPage") }
@@ -782,13 +798,13 @@ final class SidebarController: NSViewController {
         let running = inventory.filter { $0.isRunning }.count
         let sites = WebStateMonitor.shared.current?.sites ?? []
         let webStatus = WebStateMonitor.shared.current?.status
-        let svcCount = WebStateMonitor.shared.current.map { 2 + $0.php.count + $0.localServices.count } ?? 0
+        let svcCount = WebStateMonitor.shared.current.map { 2 + $0.php.count + $0.localServices.count + $0.brewServices.count } ?? 0
         for item in items {
             switch item.destination {
             case .databases: item.count = inventory.isEmpty ? "" : "\(inventory.count)"
             case .sites: item.count = sites.isEmpty ? "" : "\(sites.count)"
             case .services: item.count = svcCount > 0 ? "\(svcCount)" : ""
-            case .settings, nil: break
+            case .runtimes, .settings, nil: break
             }
         }
         let webUp = webStatus?.nginxRunning == true

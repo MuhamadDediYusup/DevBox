@@ -17,7 +17,7 @@ swiftc -target "$(uname -m)-apple-macosx13.0" -package-name DevBox -module-name 
 swiftc -target "$(uname -m)-apple-macosx13.0" -package-name DevBox -I "$scratch" -L "$scratch" \
   -lDevBoxCore -Xlinker -rpath -Xlinker "$scratch" scripts/database-accounts/ui/main.swift \
   Sources/DevBoxApp/DevBoxApp.swift Sources/DevBoxApp/WebTabs.swift Sources/DevBoxApp/StartupSettings.swift \
-  Sources/DevBoxApp/MainWindow.swift Sources/DevBoxApp/AddInstanceSheet.swift Sources/DevBoxApp/AddServiceSheet.swift \
+  Sources/DevBoxApp/MainWindow.swift Sources/DevBoxApp/AddInstanceSheet.swift Sources/DevBoxApp/AddServiceSheet.swift Sources/DevBoxApp/RuntimesTab.swift \
   Sources/DevBoxApp/DatabaseAccountSheet.swift Sources/DevBoxApp/ProjectDetailWindow.swift \
   Sources/DevBoxApp/DesignSystem.swift Sources/DevBoxApp/SetupAssistant.swift \
   Sources/DevBoxApp/QuickTunnelController.swift Sources/DevBoxApp/WebStateMonitor.swift \

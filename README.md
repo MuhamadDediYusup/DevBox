@@ -15,6 +15,8 @@ PHP-FPM: one window, one menu bar icon, one CLI.
 
 ![Add a service](docs/screenshots/add-service-dark.png)
 
+![Runtimes](docs/screenshots/runtimes-dark.png)
+
 ## Features
 
 - **One window for everything** - databases, sites and services, mirrored in the
@@ -24,6 +26,11 @@ PHP-FPM: one window, one menu bar icon, one CLI.
 - **One click to add a service** - databases, PHP, Node.js, Composer, Mailpit,
   Meilisearch and Memcached. DevBox downloads it, configures it and starts it;
   a database also gets a free port.
+- **Every version in one place** - the Runtimes page lists what mise, Homebrew,
+  DevBox, nvm, fnm, asdf, pyenv and others installed. Install, switch, update and
+  remove versions of Node.js, PHP, Python, Go, Bun and database engines.
+- **Updates on one click** - an Update button appears next to a runtime or service
+  with a newer version. DevBox looks at most once a day, only while you have the page open.
 - **Adopts what is already installed** - engines and services found on the
   machine appear next to the ones DevBox creates itself.
 - **Low overhead** - `posix_spawn` instead of `Process`, `libproc` instead of
@@ -88,6 +95,7 @@ devboxctl share <site-or-proxy>          # temporary public URL
 devboxctl php list | use <v> | pin <site> <v|none> | status <v> | install <v>
 devboxctl nginx list | use <build> | update | config [--edit]
 devboxctl node list | install <v> | use <v> | pin <site> <v|none>
+devboxctl runtime list | versions <id> | install|use|remove <id> <version> | update <id> | outdated
 devboxctl service list | add <id> [version] | start|stop|remove <id>
 devboxctl service start-all|stop-all | doctor [--full] | tld [<tld>]
 ```
