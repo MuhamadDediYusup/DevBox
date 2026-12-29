@@ -199,16 +199,23 @@ func install() -> Int32 {
         return 1
     }
 
-    // Replace any previous instance so an upgrade picks up the new binary.
-    _ = Command.run("/bin/launchctl", ["bootout", "system/\(daemonLabel)"], timeout: 20)
-    let load = Command.run("/bin/launchctl", ["bootstrap", "system", daemonPlistPath], timeout: 30)
-    if !load.ok && !load.output.contains("already bootstrapped") {
-        print("launchctl bootstrap failed: \(load.trimmed)")
-        return 1
-    }
+    // A disabled label cannot be bootstrapped, so enable comes first.
     let enabled = Command.run("/bin/launchctl", ["enable", "system/\(daemonLabel)"], timeout: 10)
     guard enabled.ok else {
         print("launchctl enable failed: \(enabled.trimmed)")
+        return 1
+    }
+    // Replace any previous instance so an upgrade picks up the new binary.
+    // bootout returns before launchd has finished removing the job, and until
+    // then bootstrap fails with "5: Input/output error", so retry it.
+    _ = Command.run("/bin/launchctl", ["bootout", "system/\(daemonLabel)"], timeout: 20)
+    var loadError = ""
+    guard Backoff.wait(timeout: 15, initial: 0.2, maxInterval: 1, {
+        let load = Command.run("/bin/launchctl", ["bootstrap", "system", daemonPlistPath], timeout: 30)
+        loadError = load.trimmed
+        return load.ok || load.output.contains("already bootstrapped")
+    }) else {
+        print("launchctl bootstrap failed: \(loadError)")
         return 1
     }
     let kicked = Command.run("/bin/launchctl", ["kickstart", "-k", "system/\(daemonLabel)"], timeout: 20)
