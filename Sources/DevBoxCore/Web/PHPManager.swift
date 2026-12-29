@@ -439,7 +439,7 @@ public enum PHPInstaller {
         let package = hasVersioned ? "php@\(version)" : (hasDefault ? "php" : "\(formula)\(version)")
         let action = upgrade && (hasVersioned || hasDefault) ? "upgrade" : "install"
         progress("brew \(action) \(package)")
-        let result = Command.run(brew, [action, package], timeout: 1800)
+        let result = RuntimeInstaller.brewRun([action, package])
         guard result.ok else { return .failure("brew \(action) failed: \(result.trimmed)") }
         if wasRunning, let old {
             let stopped = PHPManager.stop(old)

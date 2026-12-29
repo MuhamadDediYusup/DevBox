@@ -162,7 +162,7 @@ public enum NginxManager {
         let installed = Command.run(brew, ["list", "--formula", "nginx"], timeout: 30)
         let action = installed.ok ? "upgrade" : "install"
         progress("brew \(action) nginx — this can take a few minutes")
-        let result = Command.run(brew, [action, "nginx"], timeout: 900)
+        let result = RuntimeInstaller.brewRun([action, "nginx"], timeout: 900)
         guard result.ok else {
             return .failure("brew \(action) nginx failed: \(result.trimmed)")
         }
