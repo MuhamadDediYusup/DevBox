@@ -45,6 +45,7 @@ final class DevBoxApp {
     func perform(_ operation: PendingOp, for db: ManagedDB) {}
     func togglePopover(openWindow: Bool = false) {}
     func openPreferences() {}
+    func openSetup() {}
 }
 
 final class WebStateMonitor {
@@ -54,6 +55,7 @@ final class WebStateMonitor {
         let sites: [Site]
         let php: [PHPVersion]
         let nginxVersion: String
+        let localServices: [LocalServices.Status]
     }
 
     static let shared = WebStateMonitor()
@@ -208,7 +210,8 @@ let status = WebServerStatus(nginxRunning: true, dnsmasqRunning: true,
                              siteCount: sites.count, resolverInstalled: true,
                              caSource: "DevBox Local CA", daemonProtocolVersion: 2)
 WebStateMonitor.shared.current = .init(settings: settings, status: status, sites: sites,
-                                       php: php, nginxVersion: "1.27.4")
+                                       php: php, nginxVersion: "1.27.4",
+                                       localServices: LocalServices.all.map { .init(service: $0, running: $0.id == "mailpit") })
 
 // MARK: - Main window
 
@@ -216,12 +219,12 @@ app.appearance = NSAppearance(named: .darkAqua)
 let controller = MainWindowController.shared
 controller.showWindow(nil)
 guard let window = controller.window else { fatalError("Main window did not open") }
-window.setFrame(NSRect(x: 90, y: 120, width: 1120, height: 720), display: true)
+window.setFrame(NSRect(x: 90, y: 120, width: 980, height: 680), display: true)
 window.appearance = NSAppearance(named: .darkAqua)
 
-// The sidebar starts collapsed on a fresh install; a README shot wants it open.
+// Collapsed is the default; a frame saved by an earlier run must not change the shot.
 let split: MainSplitController = property("splitController", of: controller)
-split.splitViewItems[0].isCollapsed = false
+split.splitViewItems[0].isCollapsed = true
 window.contentView?.layoutSubtreeIfNeeded()
 
 let container: ContentContainerController = property("container", of: controller)
@@ -238,8 +241,27 @@ window.contentView?.layoutSubtreeIfNeeded()
 expect(labels(in: container.sites.view).contains("acme-api"), "sites list renders the fixture sites")
 let sitesShot = try capture(window, "sites-dark")
 
+controller.showServicesPage(nil)
+container.services.reload()
+window.contentView?.layoutSubtreeIfNeeded()
+expect(labels(in: container.services.view).contains("Mailpit"), "added services are listed")
+let servicesShot = try capture(window, "services-dark")
+
+AddServiceSheet.loadState = {
+    .init(installed: ["postgresql": ["17.2", "16.4"], "mysql": ["8.4.1"], "php": ["8.4", "8.3", "8.2"], "mailpit": []],
+          homebrew: true)
+}
+controller.addService(nil)
+pump(0.8)
+guard let sheet = window.attachedSheet, let sheetView = sheet.contentView else { fatalError("Add Service did not open") }
+let actions = descendants(NSButton.self, in: sheetView)
+expect(actions.contains { $0.accessibilityLabel() == "Install Redis" && $0.isEnabled }, "a missing service can be installed")
+expect(actions.contains { $0.accessibilityLabel() == "Add Another MySQL" && $0.isEnabled }, "a second database can be added")
+expect(actions.contains { $0.accessibilityLabel() == "Installed Mailpit" && !$0.isEnabled }, "an added service is marked")
+let addServiceShot = try capture(sheet, "add-service-dark")
+
 print("Screenshots written to \(output.path)")
-for url in [databasesShot, sitesShot] {
+for url in [databasesShot, sitesShot, servicesShot, addServiceShot] {
     let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? Int ?? 0
     print("  \(url.lastPathComponent)  \(size / 1024) KB")
 }

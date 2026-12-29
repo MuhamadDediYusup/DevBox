@@ -58,6 +58,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private var splitController: MainSplitController!
     private var addSheet: AddInstanceSheet?
     private weak var searchButton: NSButton?
+    private var runButtons: [NSButton] = []
     private lazy var tabs = PageTabBar(titles: MainWindowDestination.allCases.map(\.title),
                                        style: .dashboard, target: self, action: #selector(tabClicked(_:)))
 
@@ -211,10 +212,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             }
             return button
         }
-        let run = NSStackView(views: [
-            make("play", "Start all local services", #selector(startAllClicked)),
-            make("stop", "Stop all running services", #selector(stopAllClicked)),
-        ])
+        runButtons = [
+            make("play", "Start all services and databases", #selector(startAllClicked)),
+            make("stop", "Stop all services and databases", #selector(stopAllClicked)),
+        ]
+        let run = NSStackView(views: runButtons)
         let tools = NSStackView(views: [
             make("arrow.clockwise", "Rescan all services", #selector(refreshClicked)),
             make("magnifyingglass", "Search", #selector(searchClicked)),
@@ -293,16 +295,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     @objc private func startAllClicked() {
-        WebUIAction.run({ ServiceOrchestrator.startAll() }, onFinish: { [weak self] result in
-            if !result.ok { WebUIAction.alert("Start failed", result.message) }
-            DevBoxApp.shared.reload(forceFresh: true, quiet: true)
-            self?.refreshClicked()
-        })
+        runAll("Starting", done: "Everything is running") { ServiceOrchestrator.startAll() }
     }
 
     @objc private func stopAllClicked() {
-        WebUIAction.run({ ServiceOrchestrator.stopAll() }, onFinish: { [weak self] result in
-            if !result.ok { WebUIAction.alert("Stop failed", result.message) }
+        runAll("Stopping", done: "Everything is stopped") { ServiceOrchestrator.stopAll() }
+    }
+
+    private func runAll(_ verb: String, done: String, _ work: @escaping () -> OperationResult) {
+        guard let content = window?.contentView, runButtons.allSatisfy(\.isEnabled) else { return }
+        runButtons.forEach { $0.isEnabled = false }
+        ToastHUD.show(message: "\(verb) all services…", in: content, symbol: "hourglass", tint: .secondaryLabelColor)
+        WebUIAction.run(work, onFinish: { [weak self] result in
+            self?.runButtons.forEach { $0.isEnabled = true }
+            if result.ok { ToastHUD.show(message: done, in: content) }
+            else { WebUIAction.alert("\(verb) everything did not finish", result.message) }
             DevBoxApp.shared.reload(forceFresh: true, quiet: true)
             self?.refreshClicked()
         })
@@ -340,6 +347,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     @objc func newInstance(_ sender: Any?) {
         if container.current != .databases { sidebar.select(.databases) }
         addClicked()
+    }
+
+    @objc func addService(_ sender: Any?) {
+        guard let window else { return }
+        AddServiceSheet.present(on: window)
     }
 
     @objc func addClicked() {
@@ -770,7 +782,7 @@ final class SidebarController: NSViewController {
         let running = inventory.filter { $0.isRunning }.count
         let sites = WebStateMonitor.shared.current?.sites ?? []
         let webStatus = WebStateMonitor.shared.current?.status
-        let svcCount = (webStatus?.nginxRunning == true ? 1 : 0) + (webStatus?.dnsmasqRunning == true ? 1 : 0)
+        let svcCount = WebStateMonitor.shared.current.map { 2 + $0.php.count + $0.localServices.count } ?? 0
         for item in items {
             switch item.destination {
             case .databases: item.count = inventory.isEmpty ? "" : "\(inventory.count)"

@@ -335,6 +335,9 @@ final class TrayPopoverController: NSViewController, NSTextFieldDelegate {
                 addService("PHP \(version)", symbol: "chevron.left.forwardslash.chevron.right",
                            running: status.phpRunning[version] == true)
             }
+            for local in snapshot.localServices {
+                addService(local.service.name, symbol: local.service.symbol, running: local.running)
+            }
         case .databases:
             addSection(title: "Databases", count: inventory.count)
             if inventory.isEmpty {
@@ -386,9 +389,8 @@ final class TrayPopoverController: NSViewController, NSTextFieldDelegate {
     }
 
     private func summary(for snapshot: WebStateMonitor.Snapshot, inventory: [ManagedDB]) -> String {
-        let total = 2 + snapshot.status.phpRunning.count + inventory.count
-        let running = (snapshot.status.nginxRunning ? 1 : 0) + inventory.filter(\.isRunning).count
-            + (snapshot.status.dnsmasqRunning ? 1 : 0) + snapshot.status.phpRunning.values.filter { $0 }.count
+        let total = 2 + snapshot.status.phpRunning.count + inventory.count + snapshot.localServices.count
+        let running = snapshot.runningCount(inventory: inventory)
         if running == 0 { return "No services running" }
         if running == 1 { return "1 service running" }
         if running == total { return "All services running" }
@@ -862,6 +864,15 @@ private enum TrayTone {
         case .pending: return TrayPalette.warning
         case .negative: return TrayPalette.danger
         }
+    }
+}
+
+extension WebStateMonitor.Snapshot {
+    /// Everything DevBox is keeping up right now, databases included.
+    func runningCount(inventory: [ManagedDB]) -> Int {
+        (status.nginxRunning ? 1 : 0) + (status.dnsmasqRunning ? 1 : 0)
+            + status.phpRunning.values.filter { $0 }.count
+            + localServices.filter(\.running).count + inventory.filter(\.isRunning).count
     }
 }
 

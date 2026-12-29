@@ -13,12 +13,17 @@ PHP-FPM: one window, one menu bar icon, one CLI.
 
 ![Databases page](docs/screenshots/databases-dark.png)
 
+![Add a service](docs/screenshots/add-service-dark.png)
+
 ## Features
 
 - **One window for everything** - databases, sites and services, mirrored in the
   menu bar panel.
 - **Real hostnames, real HTTPS** - every folder under a parked path answers on
   `name.test` over HTTP and HTTPS, with a certificate your Mac already trusts.
+- **One click to add a service** - databases, PHP, Node.js, Composer, Mailpit,
+  Meilisearch and Memcached. DevBox downloads it, configures it and starts it;
+  a database also gets a free port.
 - **Adopts what is already installed** - engines and services found on the
   machine appear next to the ones DevBox creates itself.
 - **Low overhead** - `posix_spawn` instead of `Process`, `libproc` instead of
@@ -59,7 +64,7 @@ the helper, the web stack needs it.
 
 1. **Sites -> Add Site... -> Park Folder** and pick your projects directory. Every
    immediate subdirectory becomes a `<name>.test` site.
-2. **Services -> Install PHP...** (or `devboxctl php install 8.4`).
+2. **Services -> Add Service**, then install PHP (or `devboxctl service add php`).
 3. Open `http://my-app.test`. No port, no hosts file, no per-project setup.
 
 The default PHP version, ports and per-site pins live in **Services -> Web
@@ -154,7 +159,7 @@ work remotely. See
 ./scripts/test-tunnel-nginx.sh
 ./scripts/test-tunnel-readiness.sh
 ./scripts/test-database-accounts.sh     # real servers on ephemeral ports
-./scripts/test-screenshots.sh           # regenerate the two images above
+./scripts/test-screenshots.sh           # regenerate the images above
 ```
 
 None of these stop a running service. The optional tests use temporary

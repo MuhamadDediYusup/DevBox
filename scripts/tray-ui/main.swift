@@ -44,6 +44,7 @@ final class WebStateMonitor {
         let settings: WebSettings
         let status: WebServerStatus
         let sites: [Site]
+        var localServices: [LocalServices.Status] = []
     }
     static let shared = WebStateMonitor()
     var current: Snapshot?

@@ -14,6 +14,7 @@ final class WebStateMonitor {
         let sites: [Site]
         let php: [PHPVersion]
         let nginxVersion: String
+        let localServices: [LocalServices.Status]
     }
 
     static let shared = WebStateMonitor()
@@ -43,7 +44,8 @@ final class WebStateMonitor {
             let status = WebServer.status(settings, phpVersions: php, siteCount: sites.count, probePHP: false)
             let nginx = NginxManager.candidatesCached(maxAge: maxAge).first?.version ?? "-"
             let snapshot = Snapshot(settings: settings, status: status, sites: sites,
-                                    php: php, nginxVersion: nginx)
+                                    php: php, nginxVersion: nginx,
+                                    localServices: LocalServices.statuses())
             DispatchQueue.main.async {
                 self.inFlight = false
                 if scanSites { self.lastSiteScan = Date() }

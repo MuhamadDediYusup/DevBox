@@ -67,7 +67,7 @@ private func settingsIcon(_ symbol: String) -> NSView {
 }
 
 final class StartupSettingsController: NSViewController {
-    private enum SelectionKind { case php, database }
+    private enum SelectionKind { case php, database, local }
     private struct StartupSelection {
         let id: String
         let button: TrayToggle
@@ -89,6 +89,7 @@ final class StartupSettingsController: NSViewController {
     private let packages = NSComboBox()
     private let phpDefault = NSPopUpButton()
     private let nginxDefault = NSPopUpButton()
+    private let nodeDefault = NSPopUpButton()
     private var nginxPaths: [String] = []
     private let nodeVersion = NSTextField()
     private var busy = false
@@ -433,14 +434,21 @@ final class StartupSettingsController: NSViewController {
 
     private func runtimeView() -> NSView {
         packages.isEditable = true
-        packages.placeholderString = "php@8.4, mysql@8.4, postgresql@17, redis, nginx…"
-        phpDefault.widthAnchor.constraint(equalToConstant: 160).isActive = true
-        nginxDefault.widthAnchor.constraint(equalToConstant: 220).isActive = true
-        nodeVersion.placeholderString = "e.g. 22.20.0"
+        packages.placeholderString = "php@8.4, postgresql@17, nginx…"
+        packages.setAccessibilityLabel("Homebrew package")
+        nodeVersion.placeholderString = "22.20.0"
+        nodeVersion.setAccessibilityLabel("Node.js version")
         nodeVersion.widthAnchor.constraint(equalToConstant: 130).isActive = true
+        for (popup, action) in [(phpDefault, #selector(usePHP)), (nginxDefault, #selector(useNginx)),
+                                (nodeDefault, #selector(useNode))] {
+            popup.target = self
+            popup.action = action
+            popup.widthAnchor.constraint(equalToConstant: 180).isActive = true
+            actionButtons.append(popup)
+        }
 
         let packageButtons = hstack([
-            button("Refresh Versions", #selector(refreshPackages)),
+            button("Load Versions", #selector(refreshPackages)),
             button("Install", #selector(installPackage)),
             button("Update", #selector(updatePackage)),
         ])
@@ -451,24 +459,23 @@ final class StartupSettingsController: NSViewController {
         packages.widthAnchor.constraint(equalTo: packageControls.widthAnchor).isActive = true
 
         return pane([
-            section("Install runtime", [card([
-                row("shippingbox.fill", "Homebrew packages",
-                    "Pick a package, or refresh to load versions available from Homebrew.", nil),
+            section("Defaults", [card([
+                row("chevron.left.forwardslash.chevron.right", "PHP",
+                    "Used in Terminal and by sites without their own version.", phpDefault),
+                row("hexagon.fill", "Node.js", "Used in Terminal and by Node projects.", nodeDefault),
+                row("server.rack", "nginx", "Serves your .test sites.", nginxDefault),
+            ])]),
+            section("Add", [card([
+                row("plus.circle.fill", "Services and languages",
+                    "Databases, PHP, Node.js, Mailpit and more, in one click.",
+                    button("Add Service…", #selector(addService))),
+            ])]),
+            section("Specific versions", [card([
+                row("hexagon.fill", "Node.js version", "Enter a full version number.",
+                    hstack([nodeVersion, button("Install", #selector(installNode))])),
+                row("shippingbox.fill", "Homebrew package", "Install or update one PHP, database or nginx version.", nil),
                 padded(packageControls),
-            ])], footer: "PHP updates can replace the selected migrated build. Database versions appear in New Instance after installation; keep separate data directories for different major versions."),
-            section("Web defaults", [card([
-                row("chevron.left.forwardslash.chevron.right", "Default PHP",
-                    "Used by sites without a pinned PHP version.",
-                    hstack([phpDefault, button("Use", #selector(usePHP))])),
-                row("server.rack", "nginx build",
-                    "The nginx binary that serves your .test sites.",
-                    hstack([nginxDefault, button("Use", #selector(useNginx))])),
-            ])]),
-            section("Node.js", [card([
-                row("hexagon.fill", "Node version",
-                    "Enter a full version, then install or activate it.",
-                    hstack([nodeVersion, button("Install", #selector(installNode)), button("Use", #selector(useNode))])),
-            ])]),
+            ])], footer: "A new database version does not upgrade existing databases. Create a new database to use it."),
         ])
     }
 
@@ -504,10 +511,13 @@ final class StartupSettingsController: NSViewController {
             let recommended = PHPManager.effectiveDefault(current, available: php)
             let databases = DBInventory.all(forceFresh: true)
             let nginx = NginxManager.candidates()
+            let localServices = LocalServices.added()
+            let node = NodeManager.installed().map(\.version)
+            let currentNode = NodeManager.defaultVersion()
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.recommendedPHPVersion = recommended
-                self.addServiceListView(self.serviceChoice(self.nginx, symbol: "server.rack", title: "Nginx",
+                self.addServiceListView(self.serviceChoice(self.nginx, symbol: "server.rack", title: "Web server",
                     detail: "Serve local sites on HTTP \(current.httpPort) and HTTPS \(current.httpsPort)."))
                 self.addServiceListView(self.serviceChoice(self.dns, symbol: "network", title: "Local DNS",
                     detail: "Resolve every .\(current.tld) domain to this Mac."))
@@ -516,18 +526,32 @@ final class StartupSettingsController: NSViewController {
                     let toggle = TrayToggle()
                     toggle.isOn = preferences.phpVersions.contains(version.version)
                     self.selections.append(StartupSelection(id: version.version, button: toggle, kind: .php))
-                    let source = version.source.rawValue == "devbox" ? "DevBox" : version.source.rawValue.capitalized
+                    let source = ["devbox": "DevBox", "brew": "Homebrew"][version.source.rawValue] ?? version.source.rawValue.capitalized
                     let detail = isDefault ? "\(source) runtime · default for unpinned sites" : "\(source) runtime"
                     self.addServiceListView(self.serviceChoice(toggle, symbol: "chevron.left.forwardslash.chevron.right",
                                                                title: "PHP \(version.version)", detail: detail))
                 }
                 self.phpDefault.removeAllItems()
                 self.phpDefault.addItems(withTitles: php.map(\.version))
+                if php.isEmpty { self.phpDefault.addItem(withTitle: "Not installed") }
                 if let recommended { self.phpDefault.selectItem(withTitle: recommended) }
                 self.addServiceListView(self.serviceSectionLabel("Databases"))
                 self.nginxPaths = nginx.map(\.path)
                 self.nginxDefault.removeAllItems()
-                self.nginxDefault.addItems(withTitles: nginx.map { "\($0.label) · \($0.path)" })
+                if nginx.isEmpty { self.nginxDefault.addItem(withTitle: "Not installed") }
+                for build in nginx {
+                    // addItem(withTitle:) drops an earlier item with the same title,
+                    // which would shift the rows away from nginxPaths.
+                    let item = NSMenuItem(title: build.label, action: nil, keyEquivalent: "")
+                    item.toolTip = build.path
+                    self.nginxDefault.menu?.addItem(item)
+                }
+                self.nodeDefault.removeAllItems()
+                if currentNode.map(node.contains) != true {
+                    self.nodeDefault.addItem(withTitle: node.isEmpty ? "Not installed" : "Choose a version")
+                }
+                self.nodeDefault.addItems(withTitles: node)
+                if let currentNode { self.nodeDefault.selectItem(withTitle: currentNode) }
                 if databases.isEmpty {
                     self.addServiceListView(self.emptyRow("No databases configured yet."))
                 }
@@ -539,8 +563,21 @@ final class StartupSettingsController: NSViewController {
                     self.addServiceListView(self.serviceChoice(toggle, symbol: DS.engineSymbol(db.kind),
                                                                title: db.name, detail: detail))
                 }
+                if !localServices.isEmpty {
+                    self.addServiceListView(self.serviceSectionLabel(ServiceOffer.Group.tools.rawValue))
+                }
+                for service in localServices {
+                    let toggle = TrayToggle()
+                    toggle.isOn = preferences.localServiceIDs.contains(service.id)
+                    self.selections.append(StartupSelection(id: service.id, button: toggle, kind: .local))
+                    self.addServiceListView(self.serviceChoice(toggle, symbol: service.symbol, title: service.name,
+                                                               detail: service.endpoint))
+                }
                 self.refreshing = false
                 self.actionButtons.forEach { $0.isEnabled = true }
+                self.phpDefault.isEnabled = !php.isEmpty
+                self.nginxDefault.isEnabled = !nginx.isEmpty
+                self.nodeDefault.isEnabled = !node.isEmpty
                 self.login.isEnabled = !self.changingLogin
                 self.startOnOpen.isEnabled = true
                 self.updateStartupControls()
@@ -610,6 +647,9 @@ final class StartupSettingsController: NSViewController {
         preferences.databaseIDs = Set(selections.filter {
             $0.kind == .database && $0.button.isOn
         }.map(\.id))
+        preferences.localServiceIDs = Set(selections.filter {
+            $0.kind == .local && $0.button.isOn
+        }.map(\.id))
         let result = preferences.save()
         setStatus(result.ok ? .success : .failure, result.ok ? "Startup preferences saved." : result.message)
         if !result.ok { WebUIAction.alert("Couldn't save startup services", result.message) }
@@ -635,7 +675,7 @@ final class StartupSettingsController: NSViewController {
             switch selection.kind {
             case .php:
                 selection.button.isOn = selection.id == recommendedPHPVersion
-            case .database:
+            case .database, .local:
                 selection.button.isOn = false
             }
         }
@@ -727,8 +767,12 @@ final class StartupSettingsController: NSViewController {
         let version = nodeVersion.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         run { NodeManager.install(version) }
     }
+    @objc private func addService() {
+        guard let window = view.window else { return }
+        AddServiceSheet.present(on: window)
+    }
     @objc private func useNode() {
-        let version = nodeVersion.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let version = nodeDefault.titleOfSelectedItem, NodeManager.isVersion(version) else { return }
         run { NodeManager.use(version) }
     }
 }

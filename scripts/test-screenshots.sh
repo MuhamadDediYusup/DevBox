@@ -24,7 +24,7 @@ swiftc -target "$target" -package-name DevBox -I "$scratch" -L "$scratch" \
   -lDevBoxCore -Xlinker -rpath -Xlinker "$scratch" scripts/screenshots/main.swift \
   Sources/DevBoxApp/MainWindow.swift Sources/DevBoxApp/WebTabs.swift \
   Sources/DevBoxApp/DesignSystem.swift Sources/DevBoxApp/TrayPopover.swift \
-  Sources/DevBoxApp/AddInstanceSheet.swift Sources/DevBoxApp/DatabaseAccountSheet.swift \
+  Sources/DevBoxApp/AddInstanceSheet.swift Sources/DevBoxApp/AddServiceSheet.swift Sources/DevBoxApp/DatabaseAccountSheet.swift \
   Sources/DevBoxApp/ProjectDetailWindow.swift Sources/DevBoxApp/QuickTunnelController.swift \
   -o "$scratch/screenshot-tests"
 

@@ -159,7 +159,8 @@ final class DevBoxApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopove
             mainMenu.addItem(holder)
         }
         submenu("File", [
-            entry("New Instance…", #selector(MainWindowController.newInstance(_:)), "n"),
+            entry("New Database…", #selector(MainWindowController.newInstance(_:)), "n"),
+            entry("Add Service…", #selector(MainWindowController.addService(_:)), "n", [.command, .shift]),
         ])
         submenu("Edit", [
             entry("Undo", Selector(("undo:")), "z"),

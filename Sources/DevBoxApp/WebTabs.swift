@@ -1006,10 +1006,10 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
     private var shownIDs: [AnyHashable] = []
     var onResultCount: ((Int, Int) -> Void)?
     private lazy var installDaemonBtn = DS.textButton("Install Helper…", symbol: "shield", target: self, action: #selector(installClicked))
-    private lazy var installPHPBtn = DS.textButton("Install PHP…", symbol: "plus", target: self, action: #selector(installPHPClicked))
+    private lazy var addServiceBtn = DS.pageActionButton("Add Service", target: self, action: #selector(addServiceClicked))
     private lazy var webSettingsButton = DS.textButton("Web Settings…", symbol: "slider.horizontal.3", target: self, action: #selector(editWebSettings))
     var filters: [NSView] { [webSettingsButton] }
-    var accessoryViews: [NSView] { [installDaemonBtn, installPHPBtn] }
+    var accessoryViews: [NSView] { [installDaemonBtn, addServiceBtn] }
 
     private var lastRowSig: [String] = []
     struct Row {
@@ -1017,11 +1017,13 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
         let detail: String
         let running: Bool
         let kind: Kind
+        var pending: PendingOp?
 
-        enum Kind { case nginx, dnsmasq, php(String, String) }
+        enum Kind { case nginx, dnsmasq, php(String, String), local(LocalService) }
     }
 
     private var rows: [Row] = []
+    private var pending: [String: PendingOp] = [:]
     private var displayedRows: [Row] = []
     private var filterQuery: String = ""
     private var settings = WebSettings.load()
@@ -1099,15 +1101,15 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
     }
 
     private func applyFilters() {
-        if filterQuery.isEmpty {
-            displayedRows = rows
-        } else {
-            displayedRows = rows.filter {
-                $0.name.lowercased().contains(filterQuery) || $0.detail.lowercased().contains(filterQuery)
-            }
+        displayedRows = rows.filter {
+            filterQuery.isEmpty || $0.name.lowercased().contains(filterQuery) || $0.detail.lowercased().contains(filterQuery)
+        }.map {
+            var row = $0
+            row.pending = pending[row.name]
+            return row
         }
         let newIDs = displayedRows.map { AnyHashable($0.name) }
-        let sig = displayedRows.map { "\($0.name)|\($0.detail)|\($0.running)" }
+        let sig = displayedRows.map { "\($0.name)|\($0.detail)|\($0.running)|\($0.pending?.rawValue ?? "")" }
         if newIDs != shownIDs || sig != lastRowSig || shownIDs.isEmpty {
             DS.updateTable(tableView, from: shownIDs, to: newIDs)
         }
@@ -1137,14 +1139,15 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
         let status = snapshot.status
         let nginxVersion = snapshot.nginxVersion
         updateHelperButton(compatible: status.daemonCompatible, installed: status.daemonInstalled)
+        let helperNote = "Needs the DevBox helper"
         var fresh: [Row] = [
             Row(name: "Web server",
-                detail: "nginx\(nginxVersion == "-" ? "" : " " + nginxVersion) · HTTP \(settings.httpPort) · HTTPS \(settings.httpsPort)",
+                detail: !status.daemonInstalled ? helperNote : "nginx\(nginxVersion == "-" ? "" : " " + nginxVersion) · HTTP \(settings.httpPort) · HTTPS \(settings.httpsPort)",
                 running: status.nginxRunning, kind: .nginx),
-            Row(name: "dnsmasq",
-                detail: DNSConfig.resolverInstalled(tld: settings.tld)
-                    ? "*.\(settings.tld) → \(settings.loopback)"
-                    : "resolver /etc/resolver/\(settings.tld) missing",
+            Row(name: "Local DNS",
+                detail: !status.daemonInstalled ? helperNote : status.resolverInstalled
+                    ? "dnsmasq · *.\(settings.tld) → \(settings.loopback)"
+                    : "Not set up for .\(settings.tld). Run Repair Setup in Settings.",
                 running: status.dnsmasqRunning, kind: .dnsmasq),
         ]
         let php = snapshot.php
@@ -1163,6 +1166,11 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
                 running: status.phpRunning[version.version] == true,
                 kind: .php(version.version, version.source.rawValue)))
         }
+        for status in snapshot.localServices {
+            fresh.append(Row(name: status.service.name,
+                             detail: "\(status.service.endpoint) · \(status.service.summary)",
+                             running: status.running, kind: .local(status.service)))
+        }
         rows = fresh
         applyFilters()
 
@@ -1177,8 +1185,22 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
 
     // MARK: Actions
 
+    private func perform(_ operation: PendingOp, on entry: Row, failure: String,
+                         _ work: @escaping () -> OperationResult) {
+        guard pending[entry.name] == nil else { return }
+        pending[entry.name] = operation
+        applyFilters()
+        WebUIAction.run(work, onFinish: { [weak self] result in
+            self?.pending[entry.name] = nil
+            self?.applyFilters()
+            if !result.ok { WebUIAction.alert(failure, result.message) }
+            self?.reload()
+        })
+    }
+
     func performToggle(for entry: Row) {
-        WebUIAction.run({
+        perform(entry.running ? .stopping : .starting, on: entry,
+                failure: "Couldn’t \(entry.running ? "stop" : "start") \(entry.name)") {
             let settings = WebSettings.load()
             switch entry.kind {
             case .nginx:
@@ -1198,15 +1220,14 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
                     return .failure("PHP \(version) is no longer installed")
                 }
                 return PHPManager.isRunning(php) ? PHPManager.stop(php) : PHPManager.start(php)
+            case .local(let service):
+                return LocalServices.isRunning(service) ? LocalServices.stop(service) : LocalServices.start(service)
             }
-        }, onFinish: { [weak self] result in
-            if !result.ok { WebUIAction.alert("Operation failed", result.message) }
-            self?.reload()
-        })
+        }
     }
 
     func performRestart(for entry: Row) {
-        WebUIAction.run({
+        perform(.restarting, on: entry, failure: "Couldn’t restart \(entry.name)") {
             let settings = WebSettings.load()
             switch entry.kind {
             case .nginx:
@@ -1224,11 +1245,12 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
                 let stopped = PHPManager.stop(php)
                 guard stopped.ok else { return stopped }
                 return PHPManager.start(php)
+            case .local(let service):
+                let stopped = LocalServices.stop(service)
+                guard stopped.ok else { return stopped }
+                return LocalServices.start(service)
             }
-        }, onFinish: { [weak self] result in
-            if !result.ok { WebUIAction.alert("Restart failed", result.message) }
-            self?.reload()
-        })
+        }
     }
 
     @objc private func editWebSettings() {
@@ -1289,37 +1311,11 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
         }
     }
 
-    @objc private func installClicked() {
-        let command = DaemonClient.installCommand()
-        WebUIAction.copy(command)
-        WebUIAction.alert(
-            "Privileged Daemon Helper",
-            """
-            nginx needs root to bind ports \(settings.httpPort)/\(settings.httpsPort). \
-            Run this command once in Terminal (already copied):
+    @objc private func installClicked() { DevBoxApp.shared.openSetup() }
 
-            \(command)
-            """
-        )
-    }
-
-    @objc private func installPHPClicked() {
-        let alert = NSAlert()
-        alert.messageText = "Install PHP Version"
-        alert.informativeText = "Downloads via Homebrew (shivammathur/php). Enter version (e.g. 8.3):"
-        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
-        input.placeholderString = "8.3"
-        alert.accessoryView = input
-        alert.addButton(withTitle: "Install")
-        alert.addButton(withTitle: "Cancel")
-        NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let version = input.stringValue.trimmingCharacters(in: .whitespaces)
-        guard !version.isEmpty else { return }
-        WebUIAction.run({ PHPInstaller.install(version) }, onFinish: { [weak self] result in
-            WebUIAction.alert(result.ok ? "PHP \(version) installed" : "Install failed", result.message)
-            self?.reload()
-        })
+    @objc private func addServiceClicked() {
+        guard let window = view.window else { return }
+        AddServiceSheet.present(on: window)
     }
 
     func popMoreMenu(for entry: Row, from anchor: NSView) {
@@ -1333,12 +1329,16 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
             item.target = self
             item.image = DS.menuIcon(symbol)
             item.representedObject = representedObject
+            item.isEnabled = entry.pending == nil
             menu.addItem(item)
         }
 
+        menu.autoenablesItems = false
         add(entry.running ? "Stop" : "Start", symbol: entry.running ? "stop" : "play",
             action: #selector(menuServiceToggle(_:)), representedObject: entry)
-        add("Restart", symbol: "arrow.clockwise", action: #selector(menuServiceRestart(_:)), representedObject: entry)
+        if entry.running {
+            add("Restart", symbol: "arrow.clockwise", action: #selector(menuServiceRestart(_:)), representedObject: entry)
+        }
 
         switch entry.kind {
         case .nginx:
@@ -1354,8 +1354,48 @@ final class ServicesTabController: NSViewController, PageAccessoryProviding {
             add("Edit php.ini", symbol: "doc.text", action: #selector(menuEditPhpIni(_:)), representedObject: version)
             add("Update PHP \(version) (brew)", symbol: "arrow.down.circle", action: #selector(menuUpdatePhp(_:)),
                 representedObject: version)
+        case .local(let service):
+            menu.addItem(.separator())
+            if service.webURL != nil {
+                add("Open in Browser", symbol: "safari", action: #selector(menuOpenLocalService(_:)), representedObject: service)
+            }
+            add("Copy Laravel .env Settings", symbol: "doc.on.doc", action: #selector(menuCopyEnvironment(_:)), representedObject: service)
+            add("Open Log", symbol: "doc.text", action: #selector(menuOpenLocalServiceLog(_:)), representedObject: service)
+            menu.addItem(.separator())
+            add("Remove \(service.name)…", symbol: "trash", action: #selector(menuRemoveLocalService(_:)), representedObject: service)
         }
         return menu
+    }
+
+    @objc private func menuOpenLocalService(_ sender: NSMenuItem) {
+        guard let service = sender.representedObject as? LocalService, let url = service.webURL else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func menuCopyEnvironment(_ sender: NSMenuItem) {
+        guard let service = sender.representedObject as? LocalService else { return }
+        WebUIAction.copy(service.environment)
+        ToastHUD.show(message: "\(service.name) settings copied", in: view)
+    }
+
+    @objc private func menuOpenLocalServiceLog(_ sender: NSMenuItem) {
+        guard let service = sender.representedObject as? LocalService else { return }
+        NSWorkspace.shared.open(service.logURL)
+    }
+
+    @objc private func menuRemoveLocalService(_ sender: NSMenuItem) {
+        guard let service = sender.representedObject as? LocalService else { return }
+        let alert = NSAlert()
+        alert.messageText = "Remove \(service.name)?"
+        alert.informativeText = "DevBox stops it and moves its data to the Trash. The Homebrew package stays installed."
+        alert.addButton(withTitle: "Remove")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons.first?.hasDestructiveAction = true
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        WebUIAction.run({ LocalServices.remove(service) }, onFinish: { [weak self] result in
+            if !result.ok { WebUIAction.alert("Couldn’t remove \(service.name)", result.message) }
+            self?.reload()
+        })
     }
 
     @objc private func menuEditNginx() {
@@ -1467,6 +1507,7 @@ final class ServiceRowView: NSTableCellView {
     private let actionButton = TrayToggle()
     private let restartButton = DSIconButton()
     private let moreButton = DSIconButton()
+    private let spinner = NSProgressIndicator()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1474,7 +1515,7 @@ final class ServiceRowView: NSTableCellView {
         card.translatesAutoresizingMaskIntoConstraints = false
         addSubview(card)
 
-        for subview: NSView in [chip, nameLabel, detailLabel, statusPill, actionButton, restartButton, moreButton] {
+        for subview: NSView in [chip, nameLabel, detailLabel, statusPill, actionButton, restartButton, moreButton, spinner] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             card.addSubview(subview)
         }
@@ -1490,6 +1531,9 @@ final class ServiceRowView: NSTableCellView {
         detailLabel.usesSingleLineMode = true
         detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
         actionButton.target = self
         actionButton.action = #selector(toggleClicked)
 
@@ -1533,10 +1577,12 @@ final class ServiceRowView: NSTableCellView {
 
             actionButton.trailingAnchor.constraint(equalTo: restartButton.leadingAnchor, constant: -10),
             actionButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+            spinner.centerXAnchor.constraint(equalTo: actionButton.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: card.centerYAnchor),
 
             statusPill.trailingAnchor.constraint(equalTo: actionButton.leadingAnchor, constant: -10),
             statusPill.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-            statusPill.widthAnchor.constraint(equalToConstant: 80),
+            statusPill.widthAnchor.constraint(equalToConstant: 92),
         ])
     }
 
@@ -1552,16 +1598,25 @@ final class ServiceRowView: NSTableCellView {
             glyph = ("globe", NSColor(calibratedRed: 0.18, green: 0.72, blue: 0.45, alpha: 1.0))
         case .dnsmasq: glyph = ("network", NSColor(calibratedRed: 0.10, green: 0.65, blue: 0.80, alpha: 1.0))
         case .php: glyph = ("chevron.left.forwardslash.chevron.right", NSColor(calibratedRed: 0.58, green: 0.44, blue: 0.88, alpha: 1.0))
+        case .local(let service): glyph = (service.symbol, DS.muted)
         }
 
         chip.configure(symbol: glyph.symbol, tint: glyph.tint, chip: nil, logo: logo)
         nameLabel.stringValue = entry.name
         detailLabel.stringValue = entry.detail
+        detailLabel.toolTip = entry.detail
 
-        if entry.running {
-            statusPill.configure(color: .systemGreen, text: "running")
+        let busy = entry.pending != nil
+        if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        actionButton.isHidden = busy
+        restartButton.isHidden = busy || !entry.running
+        moreButton.isEnabled = !busy
+        if let pending = entry.pending {
+            statusPill.configure(color: .systemOrange, text: pending.label)
+        } else if entry.running {
+            statusPill.configure(color: .systemGreen, text: "Running")
         } else {
-            statusPill.configure(color: .tertiaryLabelColor, text: "stopped")
+            statusPill.configure(color: .tertiaryLabelColor, text: "Stopped")
         }
         actionButton.isOn = entry.running
         actionButton.toolTip = entry.running ? "Stop \(entry.name)" : "Start \(entry.name)"
