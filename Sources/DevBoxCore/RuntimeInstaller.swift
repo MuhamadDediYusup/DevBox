@@ -39,6 +39,24 @@ public enum RuntimeInstaller {
             : .failure("brew install \(formula) failed: \(response.trimmed.suffix(600))")
     }
 
+    static func brewUpgrade(_ formula: String) -> OperationResult {
+        brewChange("upgrade", formula, success: "\(formula) is up to date")
+    }
+
+    /// Homebrew itself refuses while another installed formula needs this one.
+    static func brewUninstall(_ formula: String) -> OperationResult {
+        brewChange("uninstall", formula, success: "Removed \(formula)")
+    }
+
+    private static func brewChange(_ action: String, _ formula: String, success: String) -> OperationResult {
+        let brew = "\(BrewReader.prefix)/bin/brew"
+        guard FileManager.default.isExecutableFile(atPath: brew) else { return .failure("Homebrew is required") }
+        let response = brewRun([action, "--formula", formula])
+        BrewReader.invalidateCache()
+        return response.ok ? .success(success)
+            : .failure("brew \(action) \(formula) failed: \(response.trimmed.suffix(600))")
+    }
+
     public static func install(_ package: String, update: Bool = false) -> OperationResult {
         guard isAllowedPackage(package) else { return .failure("Unsupported runtime package") }
         if package.hasPrefix("php@") {

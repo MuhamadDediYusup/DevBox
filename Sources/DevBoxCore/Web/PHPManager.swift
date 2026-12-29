@@ -422,6 +422,36 @@ public enum PHPInstaller {
         return installOrUpdate(version, upgrade: true, progress: progress)
     }
 
+    /// Stops the pool, removes the build and drops its terminal links.
+    static func uninstall(_ version: String) -> OperationResult {
+        guard let php = PHPManager.installed().first(where: { $0.version == version }) else {
+            return .failure("PHP \(version) is not installed")
+        }
+        guard php.source != .herd else { return .failure("PHP \(version) belongs to Herd") }
+        if PHPManager.isRunning(php) {
+            let stopped = PHPManager.stop(php)
+            guard stopped.ok else { return stopped }
+        }
+        let result: OperationResult
+        if php.source == .brew {
+            // …/opt/<formula>/sbin/php-fpm
+            let formula = URL(fileURLWithPath: php.fpmPath).deletingLastPathComponent()
+                .deletingLastPathComponent().lastPathComponent
+            result = RuntimeInstaller.brewUninstall(formula)
+        } else {
+            let fpm = RuntimeManager.trash(php.fpmPath, name: "PHP \(version)")
+            result = fpm.ok ? RuntimeManager.trash(php.cliPath, name: "PHP \(version)") : fpm
+        }
+        guard result.ok else { return result }
+        var preferences = ServicePreferences.load()
+        preferences.brewPHPVersions.remove(version)
+        preferences.phpVersions.remove(version)
+        let saved = preferences.save()
+        guard saved.ok else { return saved }
+        let synced = PHPManager.syncCLILinks()
+        return synced.ok ? .success("Removed PHP \(version)") : synced
+    }
+
     private static func installOrUpdate(_ version: String, upgrade: Bool,
                                          progress: (String) -> Void) -> OperationResult {
         let brew = "\(BrewReader.prefix)/bin/brew"

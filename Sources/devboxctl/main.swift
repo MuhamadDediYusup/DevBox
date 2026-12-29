@@ -45,11 +45,16 @@ func usage() -> Never {
       devboxctl nginx config [--edit]         open the user overrides file (never rewritten)
       devboxctl service list                  everything that can be added
       devboxctl service add <id> [version]    download, configure and start it
-      devboxctl service start|stop|remove <id>  Mailpit, Meilisearch or Memcached
+      devboxctl service start|stop|update|remove <id>  Mailpit, Meilisearch, Memcached or a Homebrew service
       devboxctl service start-all|stop-all    web stack + every database and service
       devboxctl doctor [--full]               validate the whole serving chain
       devboxctl which <site>                  resolve a site's PHP, docroot and URL
       devboxctl node list|install <version>|use <version>|pin <site> <version>
+      devboxctl runtime list                  languages, tools and engines from mise, Homebrew and DevBox
+      devboxctl runtime versions <id>         versions that can be installed
+      devboxctl runtime install <id> <version> [--default]
+      devboxctl runtime use <id> <version> | update <id> | remove <id> <version>
+      devboxctl runtime outdated              look up newer versions
       devboxctl tld [<tld>]
       devboxctl migrate status|ca|certs|php|sites|all
     """)
@@ -607,6 +612,64 @@ if args.first == "node" {
     }
 }
 
+if args.first == "runtime" {
+    let action = args.count > 1 ? args[1] : "list"
+    let tools = RuntimeManager.inventory()
+    if action == "list" {
+        for tool in tools {
+            let versions = tool.versions.map { $0.isDefault && tool.canSwitch ? "\($0.label)*" : $0.label }
+            print("  \(tool.id.padding(toLength: 18, withPad: " ", startingAt: 0)) \(tool.name) (\(tool.source)): "
+                + (versions.isEmpty ? "not installed" : versions.joined(separator: ", ")))
+        }
+        print("\n* default")
+        exit(0)
+    }
+    if action == "outdated" {
+        let checked = UpdateChecker.check()
+        guard checked.ok else { print(checked.message); exit(1) }
+        let runtimes = UpdateChecker.updates(for: tools)
+        for tool in tools { if let version = runtimes[tool.id] { print("  \(tool.id): \(version)") } }
+        let services = UpdateChecker.updates(nginx: "", php: [], local: LocalServices.statuses(), brew: BrewServices.statuses())
+        for (id, version) in services.sorted(by: { $0.key < $1.key }) { print("  service \(id): \(version)") }
+        if runtimes.isEmpty && services.isEmpty { print("Everything is up to date") }
+        exit(0)
+    }
+    guard args.count > 2 else { usage() }
+    let wanted = args[2]
+    // `node` is enough unless two managers have one; then the first listed wins, as in Terminal.
+    let known = tools + RuntimeManager.offers()
+    guard let tool = known.first(where: { $0.id == wanted }) ?? known.first(where: { $0.key == wanted }) else {
+        print("unknown runtime \(wanted); see devboxctl runtime list")
+        exit(1)
+    }
+    /// Accepts the label as well, because ids of nginx builds are paths.
+    func versionID(_ text: String) -> String { tool.versions.first { $0.id == text || $0.label == text }?.id ?? text }
+    let result: OperationResult
+    switch action {
+    case "versions":
+        switch RuntimeManager.available(tool) {
+        case .success(let versions):
+            versions.prefix(60).forEach { print("  \($0.version)\($0.note.isEmpty ? "" : "  \($0.note)")") }
+            if versions.count > 60 { print("  … and \(versions.count - 60) older versions") }
+            exit(0)
+        case .failure(let error): result = .failure(error.message)
+        }
+    case "install":
+        guard args.count > 3 else { usage() }
+        result = RuntimeManager.install(tool, version: args[3], makeDefault: args.contains("--default")) { print($0) }
+    case "use":
+        guard args.count > 3 else { usage() }
+        result = RuntimeManager.use(tool, version: versionID(args[3]))
+    case "update": result = RuntimeManager.update(tool)
+    case "remove":
+        guard args.count > 3 else { usage() }
+        result = RuntimeManager.remove(tool, version: versionID(args[3]))
+    default: usage()
+    }
+    print(result.message)
+    exit(result.ok ? 0 : 1)
+}
+
 if args.first == "doctor" {
     let settings = WebSettings.load()
     let full = args.contains("--full")
@@ -685,14 +748,21 @@ if args.first == "service" {
             exit(1)
         }
         result = ServiceCatalog.install(offer, version: args.count > 3 ? args[3] : nil) { print($0) }
-    case "start", "stop", "remove":
+    case "start", "stop", "update", "remove":
+        if args.count > 2, let service = BrewServices.statuses().first(where: { $0.formula == args[2] }) {
+            result = action == "remove" ? BrewServices.uninstall(service.formula)
+                : action == "update" ? BrewServices.update(service.formula)
+                : BrewServices.set(service.formula, running: action == "start")
+            break
+        }
         guard args.count > 2, let service = LocalServices.added().first(where: { $0.id == args[2] }) else {
             let added = LocalServices.added().map(\.id).joined(separator: ", ")
             print("choose an added service: \(added.isEmpty ? "(none yet, see devboxctl service list)" : added)")
             exit(1)
         }
         result = action == "start" ? LocalServices.start(service)
-            : action == "stop" ? LocalServices.stop(service) : LocalServices.remove(service)
+            : action == "stop" ? LocalServices.stop(service)
+            : action == "update" ? LocalServices.update(service) : LocalServices.remove(service)
     default: usage()
     }
     print(result.message)

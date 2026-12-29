@@ -92,21 +92,35 @@ public enum NodeManager {
         #endif
     }
 
-    /// Newest LTS release published by nodejs.org, or nil when it can't be read.
-    static func latestLTS() -> String? {
+    /// Every release nodejs.org publishes, newest first; empty when it can't be read.
+    static func fetchReleases() -> [AvailableVersion] {
         let response = Command.run("/usr/bin/curl", [
             "--fail", "--silent", "--location", "--proto", "=https", "--proto-redir", "=https",
             "--max-time", "30", "--max-filesize", "4194304", "https://nodejs.org/dist/index.json",
         ], timeout: 35)
-        return response.ok ? parseLatestLTS(Data(response.output.utf8)) : nil
+        return response.ok ? parseReleases(Data(response.output.utf8)) : []
     }
 
+    /// Injectable so tests never use the network.
+    static var releases: () -> [AvailableVersion] = fetchReleases
+
+    /// Staying inside a major version is the only update that needs no decision.
+    static func newest(inMajorOf version: String) -> String? {
+        let major = UpdateChecker.major(version)
+        return releases().first { UpdateChecker.major($0.version) == major }?.version
+    }
+
+    static func latestLTS() -> String? { releases().first { !$0.note.isEmpty }?.version }
+
     /// `lts` is `false` or a codename, so releases are read field by field.
-    static func parseLatestLTS(_ data: Data) -> String? {
-        guard let releases = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return nil }
-        return releases.lazy.filter { $0["lts"] is String }
-            .compactMap { ($0["version"] as? String).map { String($0.drop(while: { $0 == "v" })) } }
-            .first(where: isVersion)
+    static func parseReleases(_ data: Data) -> [AvailableVersion] {
+        guard let releases = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return [] }
+        return releases.compactMap { release in
+            guard let tag = release["version"] as? String else { return nil }
+            let version = String(tag.drop(while: { $0 == "v" }))
+            guard isVersion(version) else { return nil }
+            return AvailableVersion(version, note: (release["lts"] as? String).map { "LTS \($0)" } ?? "")
+        }
     }
 
     /// Downloads and unpacks an official nodejs.org build. Idempotent: an
@@ -291,6 +305,29 @@ public enum NodeManager {
             }
         }
         return .success("Default Node is now \(version)\nAdd to your shell profile once: \(pathExport)")
+    }
+
+    /// DevBox's own builds first, then mise's, for projects that pin a version.
+    public static func usable() -> [NodeVersion] {
+        let own = installed()
+        return own + MiseManager.nodeBuilds().filter { build in !own.contains { $0.version == build.version } }
+    }
+
+    /// Moves a DevBox build to the Trash, with the terminal links that point at it.
+    static func uninstall(_ version: String) -> OperationResult {
+        guard let build = installed().first(where: { $0.version == version }) else {
+            return .failure("Node \(version) is not installed")
+        }
+        let wasDefault = defaultVersion() == version
+        let result = RuntimeManager.trash(build.path, name: "Node.js \(version)")
+        guard result.ok, wasDefault else { return result }
+        let target = nodeRoot.appendingPathComponent(version).path + "/"
+        for tool in tools {
+            let link = WebRuntime.binDir.appendingPathComponent(tool).path
+            if let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: link),
+               destination.hasPrefix(target) { unlink(link) }
+        }
+        return result
     }
 
     private static func isWithinNodeRoot(_ destination: String, link: URL, rootPath: String) -> Bool {

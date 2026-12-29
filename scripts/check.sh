@@ -9,6 +9,7 @@ scripts/test-daemon.py "$socket_build/debug/devboxd"
 swift build --scratch-path "$socket_build" -Xswiftc -DDEVBOX_SOCKET_TESTS --product devboxctl
 python3 scripts/test-socket-client.py "$socket_build/debug/devboxctl"
 scripts/test-local-services.sh
+scripts/test-mise.sh
 if [[ "${DEVBOX_TEST_NODE_DOWNLOAD:-0}" == 1 ]]; then
   swift build --product devboxctl
   scripts/test-node-install.py .build/debug/devboxctl

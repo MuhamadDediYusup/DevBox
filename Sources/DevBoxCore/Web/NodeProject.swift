@@ -324,7 +324,7 @@ public final class NodeProjectRunner {
         var paths: [String] = []
         let pin = try? String(contentsOfFile: (projectPath as NSString).appendingPathComponent(".node-version"),
                               encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        let versions = NodeManager.installed()
+        let versions = NodeManager.usable()
         if let pin, let version = versions.first(where: { $0.version == pin }) { paths.append(version.binDir) }
         if let selected = NodeManager.defaultVersion(),
            let version = versions.first(where: { $0.version == selected }) { paths.append(version.binDir) }

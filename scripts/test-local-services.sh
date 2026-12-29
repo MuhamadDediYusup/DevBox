@@ -66,6 +66,25 @@ check "Mailpit SMTP port answers" nc -z 127.0.0.1 1025
 check "starting twice is harmless" "$ctl" service start mailpit
 check "the catalog marks it installed" grep -q "mailpit.*\[installed\]" <("$ctl" service list)
 
+# A stand-in brew: "upgrade" succeeds unless told to fail.
+cat > "$scratch/brew/bin/brew" <<SH
+#!/bin/sh
+echo "\$HOMEBREW_NO_AUTOREMOVE \$*" >> "$scratch/brew-calls"
+[ ! -e "$scratch/offline" ]
+SH
+chmod +x "$scratch/brew/bin/brew"
+mailpit_pid() { pgrep -f "$scratch/brew/opt/mailpit/bin/mailpit"; }
+before=$(mailpit_pid)
+check "a running service is updated" "$ctl" service update mailpit
+check "only that package is touched" grep -qx "1 upgrade --formula mailpit" "$scratch/brew-calls"
+after=$(mailpit_pid)
+check "and restarted on the new version" test "$before" != "$after"
+check "it answers again" nc -z 127.0.0.1 8025
+touch "$scratch/offline"
+check "a failed update is reported" refuses "$ctl" service update mailpit
+check "and leaves the service running" test "$(mailpit_pid)" = "$after"
+rm "$scratch/offline"
+
 "$scratch/brew/opt/memcached/bin/memcached" -p 4999 & blocker=$!
 check "memcached stops" "$ctl" service stop memcached
 check "memcached port is closed" closed 11211
@@ -79,6 +98,8 @@ check "a port used by another app is refused" refuses "$ctl" service start memca
 check "the other app keeps running" kill -0 "$blocker"
 check "Mailpit stops" "$ctl" service stop mailpit
 check "Mailpit ports are closed" closed 8025
+check "a stopped service is updated" "$ctl" service update mailpit
+check "and stays stopped" closed 8025
 check "Meilisearch stops" "$ctl" service stop meilisearch
 check "unknown services are refused" refuses "$ctl" service add "--force"
 echo "PASS local services"

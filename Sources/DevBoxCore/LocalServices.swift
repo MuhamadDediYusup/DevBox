@@ -147,6 +147,18 @@ public enum LocalServices {
         return .failure("\(service.name) is still running")
     }
 
+    /// Upgrades while the service keeps running, so a failed download changes
+    /// nothing, then restarts it only if it was running.
+    public static func update(_ service: LocalService) -> OperationResult {
+        let upgraded = RuntimeInstaller.brewUpgrade(service.formula)
+        guard upgraded.ok, isRunning(service) else { return upgraded }
+        let stopped = stop(service)
+        guard stopped.ok else { return .failure("\(service.name) was updated but could not restart: \(stopped.message)") }
+        let started = start(service)
+        return started.ok ? .success("\(service.name) was updated and restarted")
+            : .failure("\(service.name) was updated but could not restart: \(started.message)")
+    }
+
     /// Stops the service and moves its data to the Trash. The Homebrew package
     /// stays, because other software may use it.
     public static func remove(_ service: LocalService) -> OperationResult {
